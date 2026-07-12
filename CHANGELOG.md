@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## v0.2.4 - 2026-07-12
 
 - Moved break-window creation off the synchronous Tauri command path, preventing the dashboard and tray “start break” actions from deadlocking while WebView windows are created on multiple displays.
 - Made Rust the authoritative source for break media actions, rejected stale multi-screen events, synchronized pause/mute/fullscreen state, and added a fixed-duration fallback when a video is missing or fails to load.
 - Preserved the manually selected next video, serialized concurrent config writes, limited system side effects to settings that actually changed, and reduced each video-page refresh to one directory snapshot.
 - Lazy-loaded the video library, capped metadata reads at three concurrent videos, cached duration results, and stopped hidden dashboards plus unchanged tray items from receiving unnecessary per-second work.
 - Added real Windows fullscreen/presentation detection for DND, separated “reset cycle” from “start break now,” restored per-tab scroll positions, and improved keyboard and screen-reader semantics.
+- Promoted the app, Windows installers, updater metadata, dashboard fallback, and macOS bundles to `v0.2.4`.
 
 ## v0.2.3 - 2026-06-24
 
