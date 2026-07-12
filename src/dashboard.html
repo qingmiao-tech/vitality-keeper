@@ -36,27 +36,32 @@
     <div class="app-layout">
 
         <!-- Sidebar Navigation -->
-        <nav class="sidebar">
-            <a class="nav-item active" data-target="tab-home">
+        <nav class="sidebar" role="tablist" data-i18n-aria-label="nav.label">
+            <button type="button" class="nav-item active" id="nav-home" data-target="tab-home" role="tab"
+                aria-controls="tab-home" aria-selected="true">
                 <i data-lucide="layout-dashboard"></i>
                 <span data-i18n="nav.home">总览</span>
-            </a>
-            <a class="nav-item" data-target="tab-schedule">
+            </button>
+            <button type="button" class="nav-item" id="nav-schedule" data-target="tab-schedule" role="tab"
+                aria-controls="tab-schedule" aria-selected="false" tabindex="-1">
                 <i data-lucide="clock"></i>
                 <span data-i18n="nav.schedule">节律</span>
-            </a>
-            <a class="nav-item" data-target="tab-media">
+            </button>
+            <button type="button" class="nav-item" id="nav-media" data-target="tab-media" role="tab"
+                aria-controls="tab-media" aria-selected="false" tabindex="-1">
                 <i data-lucide="film"></i>
                 <span data-i18n="nav.media">视频</span>
-            </a>
-            <a class="nav-item" data-target="tab-theme">
+            </button>
+            <button type="button" class="nav-item" id="nav-theme" data-target="tab-theme" role="tab"
+                aria-controls="tab-theme" aria-selected="false" tabindex="-1">
                 <i data-lucide="palette"></i>
                 <span data-i18n="nav.theme">外观</span>
-            </a>
-            <a class="nav-item" data-target="tab-system">
+            </button>
+            <button type="button" class="nav-item" id="nav-system" data-target="tab-system" role="tab"
+                aria-controls="tab-system" aria-selected="false" tabindex="-1">
                 <i data-lucide="settings"></i>
                 <span data-i18n="nav.system">系统</span>
-            </a>
+            </button>
 
             <!-- Cat Easter Egg -->
             <div class="cat-status">
@@ -69,12 +74,19 @@
         <main class="content-area">
 
             <!-- Tab: Home -->
-            <div id="tab-home" class="tab-content active" style="display: flex; flex-direction: column; gap: 24px;">
+            <div id="tab-home" class="tab-content active" role="tabpanel" aria-labelledby="nav-home"
+                style="display: flex; flex-direction: column; gap: 24px;">
                 <!-- Hero Greeting Card -->
                 <div class="glass-card hero-card">
                     <div class="hero-text">
                         <h1 data-i18n="home.heroTitle">开始今天的专注节律。</h1>
                         <p data-i18n="home.heroSubtitle">用一次完整的筑基休息，把久坐和疲惫挡在节律之外。</p>
+                        <div class="hero-actions">
+                            <button type="button" class="action-button accent" id="btn-start-break-now">
+                                <i data-lucide="play"></i>
+                                <span data-i18n="home.startBreakNow">立即开始休息</span>
+                            </button>
+                        </div>
                     </div>
                     <div class="hero-logo-shell" aria-hidden="true">
                         <div class="hero-logo-aura"></div>
@@ -109,7 +121,7 @@
                             <p data-i18n="home.strictDesc">筑基休息开始后隐藏跳过入口，帮助自己认真完成本轮恢复。</p>
                         </div>
                         <label class="toggle-switch">
-                            <input type="checkbox" id="setting-strict-mode">
+                            <input type="checkbox" id="setting-strict-mode" data-i18n-aria-label="home.strictTitle">
                             <span class="slider"></span>
                         </label>
                     </div>
@@ -120,7 +132,7 @@
                             <p data-i18n="home.fullscreenDesc">触发筑基令时自动全屏播放，让视频引导更沉浸。</p>
                         </div>
                         <label class="toggle-switch">
-                            <input type="checkbox" id="setting-fullscreen">
+                            <input type="checkbox" id="setting-fullscreen" data-i18n-aria-label="home.fullscreenTitle">
                             <span class="slider"></span>
                         </label>
                     </div>
@@ -128,10 +140,10 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <h3 data-i18n="home.dndTitle">沉浸免打扰探测</h3>
-                            <p data-i18n="home.dndDesc">当系统正在全屏游戏或播放视频时，暂缓触发休息。</p>
+                            <p id="dnd-description" data-i18n="home.dndDesc">当系统正在全屏游戏或播放视频时，暂缓触发休息。</p>
                         </div>
                         <label class="toggle-switch">
-                            <input type="checkbox" id="setting-dnd-enabled">
+                            <input type="checkbox" id="setting-dnd-enabled" data-i18n-aria-label="home.dndTitle">
                             <span class="slider"></span>
                         </label>
                     </div>
@@ -142,14 +154,15 @@
                             <p data-i18n="home.naturalDesc">检测到离开电脑或锁屏超过 10 分钟，自动重置当前周期。</p>
                         </div>
                         <label class="toggle-switch">
-                            <input type="checkbox" id="setting-natural-breaks-enabled">
+                            <input type="checkbox" id="setting-natural-breaks-enabled" data-i18n-aria-label="home.naturalTitle">
                             <span class="slider"></span>
                         </label>
                     </div>
                 </div>
             </div>
 
-            <div id="tab-schedule" class="tab-content" style="display: none; flex-direction: column; gap: 24px;">
+            <div id="tab-schedule" class="tab-content" role="tabpanel" aria-labelledby="nav-schedule"
+                style="display: none; flex-direction: column; gap: 24px;">
                 <div class="glass-card">
                     <h2><i data-lucide="clock"></i> <span data-i18n="schedule.title">休息节律</span></h2>
                     <p data-i18n="schedule.description">管理专注间隔与单次筑基休息时长。</p>
@@ -160,6 +173,7 @@
                         </div>
                         <div style="font-size: 20px; color: var(--accent-gold); display:flex; align-items:center;">
                             <input type="number" id="setting-work-duration" min="5" max="180"
+                                data-i18n-aria-label="schedule.workTitle"
                                 style="background:transparent; border:1px solid var(--border-light); color:var(--accent-gold); border-radius:8px; padding:4px 8px; font-size:20px; width:70px; text-align:right; font-family:inherit;">
                             <span style="margin-left:4px; font-size:14px; color:var(--text-secondary);" data-i18n="common.minuteShort">分</span>
                         </div>
@@ -171,6 +185,7 @@
                         </div>
                         <div style="font-size: 20px; color: var(--accent-green); display:flex; align-items:center;">
                             <input type="number" id="setting-break-duration" min="1" max="60"
+                                data-i18n-aria-label="schedule.breakTitle"
                                 style="background:transparent; border:1px solid var(--border-light); color:var(--accent-green); border-radius:8px; padding:4px 8px; font-size:20px; width:70px; text-align:right; font-family:inherit;">
                             <span style="margin-left:4px; font-size:14px; color:var(--text-secondary);" data-i18n="common.minuteShort">分</span>
                         </div>
@@ -179,7 +194,8 @@
             </div>
 
             <!-- Tab: Media -->
-            <div id="tab-media" class="tab-content" style="display: none; flex-direction: column; gap: 24px;">
+            <div id="tab-media" class="tab-content" role="tabpanel" aria-labelledby="nav-media"
+                style="display: none; flex-direction: column; gap: 24px;">
                 <div class="glass-card">
                     <h2><i data-lucide="film"></i> <span data-i18n="media.title">本地视频引导</span></h2>
                     <p data-i18n="media.description">选择休息时播放的本地拉伸、健身或养生视频。</p>
@@ -189,10 +205,10 @@
                             <p id="video-source-path-display" data-i18n="media.noSource">尚未选择视频源</p>
                         </div>
                         <div style="display: flex; gap: 8px;">
-                            <button id="btn-select-file"
+                            <button type="button" id="btn-select-file"
                                 style="padding: 8px 16px; border-radius: 8px; border: 1px solid var(--border-light); background: transparent; color: var(--text-primary); cursor: pointer;"
                                 data-i18n="media.selectFile">选择文件</button>
-                            <button id="btn-select-dir"
+                            <button type="button" id="btn-select-dir"
                                 style="padding: 8px 16px; border-radius: 8px; border: 1px solid var(--border-light); background: transparent; color: var(--text-primary); cursor: pointer;"
                                 data-i18n="media.selectDirectory">选择文件夹</button>
                         </div>
@@ -243,7 +259,8 @@
             </div>
 
             <!-- Tab: Theme -->
-            <div id="tab-theme" class="tab-content" style="display: none; flex-direction: column; gap: 24px;">
+            <div id="tab-theme" class="tab-content" role="tabpanel" aria-labelledby="nav-theme"
+                style="display: none; flex-direction: column; gap: 24px;">
                 <div class="glass-card">
                     <h2><i data-lucide="palette"></i> <span data-i18n="theme.title">外观主题</span></h2>
                     <p data-i18n="theme.description">切换控制中心的视觉风格。</p>
@@ -268,11 +285,12 @@
             </div>
 
             <!-- Tab: System -->
-            <div id="tab-system" class="tab-content" style="display: none; flex-direction: column; gap: 24px;">
+            <div id="tab-system" class="tab-content" role="tabpanel" aria-labelledby="nav-system"
+                style="display: none; flex-direction: column; gap: 24px;">
                 <div class="glass-card">
                     <h2><i data-lucide="settings"></i> <span data-i18n="system.title">系统集成</span></h2>
                     <p data-i18n="system.description">管理开机自启、快捷键与语言等系统能力。</p>
-                    <section class="settings-section" style="margin-top: 16px;">
+                    <section class="settings-section" data-system-section="updates" style="margin-top: 16px;">
                         <div class="settings-section-header">
                             <span class="settings-section-eyebrow" data-i18n="system.groupUpdates">更新</span>
                         </div>
@@ -316,13 +334,14 @@
                                 <p data-i18n="system.autoCheckUpdatesDesc">应用启动后在后台检查 GitHub 上的新版本。</p>
                             </div>
                             <label class="toggle-switch">
-                                <input type="checkbox" id="setting-auto-check-updates-enabled">
+                                <input type="checkbox" id="setting-auto-check-updates-enabled"
+                                    data-i18n-aria-label="system.autoCheckUpdatesTitle">
                                 <span class="slider"></span>
                             </label>
                         </div>
                     </section>
 
-                    <section class="settings-section">
+                    <section class="settings-section" data-system-section="experience">
                         <div class="settings-section-header">
                             <span class="settings-section-eyebrow" data-i18n="system.groupExperience">语言与文案</span>
                         </div>
@@ -368,7 +387,7 @@
                         </div>
                     </section>
 
-                    <section class="settings-section">
+                    <section class="settings-section" data-system-section="startup">
                         <div class="settings-section-header">
                             <span class="settings-section-eyebrow" data-i18n="system.groupStartup">启动与系统</span>
                         </div>
@@ -378,7 +397,8 @@
                                 <p data-i18n="system.autostartDesc">系统启动后自动在后台运行</p>
                             </div>
                             <label class="toggle-switch">
-                                <input type="checkbox" id="setting-autostart-enabled">
+                                <input type="checkbox" id="setting-autostart-enabled"
+                                    data-i18n-aria-label="system.autostartTitle">
                                 <span class="slider"></span>
                             </label>
                         </div>
@@ -442,8 +462,13 @@
             nextVideoPath: '',
             playableVideos: []
         }
+        let videoLibraryLoaded = false
+        let videoRefreshGeneration = 0
+        const videoDurationCache = new Map()
+        const tabScrollPositions = new Map()
         let runtimeInfo = {
             version: '0.2.3',
+            dndSupported: true,
             resetCycleShortcutRegistered: false,
             resetCycleShortcut: DEFAULT_RESET_CYCLE_SHORTCUT
         }
@@ -909,9 +934,16 @@
             return String(videoPath || '').split('\\').pop().split('/').pop()
         }
 
-        async function loadVideoQueuePreview() {
-            videoQueuePreview = await invoke('get_video_queue_preview')
-            return videoQueuePreview
+        async function loadVideoLibrarySnapshot() {
+            const snapshot = await invoke('get_video_library_snapshot')
+            videoQueuePreview = {
+                nextVideoPath: snapshot?.nextVideoPath || '',
+                playableVideos: snapshot?.playableVideos || []
+            }
+            return {
+                videos: snapshot?.videos || [],
+                ...videoQueuePreview
+            }
         }
 
         function renderNextVideoPreview() {
@@ -924,6 +956,63 @@
             previewElement.textContent = nextPath
                 ? getVideoFilename(nextPath)
                 : t('media.nextVideoEmpty')
+        }
+
+        function readVideoDuration(videoPath) {
+            if (videoDurationCache.has(videoPath)) {
+                return videoDurationCache.get(videoPath)
+            }
+
+            const durationPromise = new Promise((resolve) => {
+                const video = document.createElement('video')
+                let settled = false
+                const finish = (duration) => {
+                    if (settled) return
+                    settled = true
+                    clearTimeout(timeoutId)
+                    video.onloadedmetadata = null
+                    video.onerror = null
+                    video.removeAttribute('src')
+                    video.load()
+                    resolve(duration)
+                }
+                const timeoutId = setTimeout(() => finish(null), 8000)
+
+                video.preload = 'metadata'
+                video.onloadedmetadata = () => {
+                    const duration = Number(video.duration)
+                    finish(Number.isFinite(duration) && duration > 0 ? duration : null)
+                }
+                video.onerror = () => finish(null)
+                video.src = convertFileSrc(videoPath)
+            })
+
+            videoDurationCache.set(videoPath, durationPromise)
+            return durationPromise
+        }
+
+        async function hydrateVideoDurations(entries, generation) {
+            let nextIndex = 0
+            const worker = async () => {
+                while (nextIndex < entries.length) {
+                    const entry = entries[nextIndex]
+                    nextIndex += 1
+                    const duration = await readVideoDuration(entry.videoPath)
+                    if (generation !== videoRefreshGeneration || !entry.textSpan.isConnected) {
+                        continue
+                    }
+
+                    entry.textSpan.textContent = duration
+                        ? t('media.videoDuration', {
+                            filename: entry.filename,
+                            duration: formatClockDuration(duration)
+                        })
+                        : t('media.videoDurationReadError', { filename: entry.filename })
+                }
+            }
+
+            const workerCount = Math.min(3, entries.length)
+            await Promise.all(Array.from({ length: workerCount }, () => worker()))
         }
 
         function clearShortcutFeedback() {
@@ -1078,16 +1167,49 @@
             })
         }
 
+        function orderSystemSections() {
+            const container = document.querySelector('#tab-system > .glass-card')
+            if (!container) return
+
+            const sections = new Map(
+                Array.from(container.querySelectorAll('[data-system-section]'))
+                    .map((section) => [section.dataset.systemSection, section])
+            )
+            const orderedNames = ['startup', 'experience', 'updates']
+            orderedNames.forEach((name, index) => {
+                const section = sections.get(name)
+                if (!section) return
+                section.style.marginTop = index === 0 ? '16px' : ''
+                container.appendChild(section)
+            })
+        }
+
         function bindNavigation() {
             const navItems = document.querySelectorAll('.nav-item')
             const tabContents = document.querySelectorAll('.tab-content')
+            const contentArea = document.querySelector('.content-area')
 
             navItems.forEach((item) => {
                 item.addEventListener('click', () => {
-                    navItems.forEach((nav) => nav.classList.remove('active'))
-                    tabContents.forEach((tab) => { tab.style.display = 'none' })
+                    const activeItem = document.querySelector('.nav-item.active')
+                    const activeTargetId = activeItem?.getAttribute('data-target')
+                    if (activeTargetId && contentArea) {
+                        tabScrollPositions.set(activeTargetId, contentArea.scrollTop)
+                    }
+
+                    navItems.forEach((nav) => {
+                        nav.classList.remove('active')
+                        nav.setAttribute('aria-selected', 'false')
+                        nav.tabIndex = -1
+                    })
+                    tabContents.forEach((tab) => {
+                        tab.style.display = 'none'
+                        tab.setAttribute('aria-hidden', 'true')
+                    })
 
                     item.classList.add('active')
+                    item.setAttribute('aria-selected', 'true')
+                    item.tabIndex = 0
 
                     const targetId = item.getAttribute('data-target')
                     if (!targetId) return
@@ -1095,8 +1217,31 @@
                     const targetEl = document.getElementById(targetId)
                     if (targetEl) {
                         targetEl.style.display = 'flex'
+                        targetEl.setAttribute('aria-hidden', 'false')
+                        if (contentArea) {
+                            requestAnimationFrame(() => {
+                                contentArea.scrollTop = tabScrollPositions.get(targetId) || 0
+                            })
+                        }
+                        if (targetId === 'tab-media' && !videoLibraryLoaded) {
+                            void refreshVideoList()
+                        }
                         renderIcons()
                     }
+                })
+
+                item.addEventListener('keydown', (event) => {
+                    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+                    event.preventDefault()
+                    const items = Array.from(navItems)
+                    const currentIndex = items.indexOf(item)
+                    const nextIndex = event.key === 'Home'
+                        ? 0
+                        : event.key === 'End'
+                            ? items.length - 1
+                            : (currentIndex + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+                    items[nextIndex].focus()
+                    items[nextIndex].click()
                 })
             })
         }
@@ -1199,7 +1344,7 @@
 
                     await persistConfig({ copyStyle })
                     applyLanguage(currentConfig.language)
-                    await refreshVideoList()
+                    await refreshVideoListIfLoaded()
                 })
             })
 
@@ -1221,7 +1366,7 @@
                     setLanguageMenuOpen(false)
                     await persistConfig({ language })
                     applyLanguage(currentConfig.language)
-                    await refreshVideoList()
+                    await refreshVideoListIfLoaded()
                 })
             })
 
@@ -1298,6 +1443,20 @@
             runtimeInfo = info || runtimeInfo
             updateUiState.currentVersion = runtimeInfo.version || updateUiState.currentVersion
             setVersionDisplays(runtimeInfo.version)
+
+            const dndToggle = document.getElementById('setting-dnd-enabled')
+            const dndDescription = document.getElementById('dnd-description')
+            const dndSupported = runtimeInfo.dndSupported !== false
+            if (dndToggle) {
+                dndToggle.disabled = !dndSupported
+                dndToggle.setAttribute('aria-disabled', String(!dndSupported))
+            }
+            if (dndDescription) {
+                const descriptionKey = dndSupported ? 'home.dndDesc' : 'home.dndUnsupported'
+                dndDescription.setAttribute('data-i18n', descriptionKey)
+                dndDescription.textContent = t(descriptionKey)
+            }
+
             renderShortcutStatus()
             renderUpdatePanel()
         }
@@ -1382,28 +1541,46 @@
             }
         }
 
+        function bindReliableAction(element, action) {
+            if (!element) return
+
+            let lastTriggeredAt = 0
+            const runAction = async (event) => {
+                if (event.type === 'pointerup' && event.button !== 0) return
+                const now = Date.now()
+                if (now - lastTriggeredAt < 180) return
+                lastTriggeredAt = now
+                event.preventDefault()
+                event.stopPropagation()
+                try {
+                    await action()
+                } catch (error) {
+                    console.error('控制中心操作执行失败', error)
+                }
+            }
+
+            element.addEventListener('pointerup', runAction)
+            element.addEventListener('click', runAction)
+            element.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    void runAction(event)
+                }
+            })
+        }
+
         function bindUpdateControls() {
             const checkButton = document.getElementById('btn-check-updates')
             const installButton = document.getElementById('btn-install-update')
             const resetCycleButton = document.getElementById('btn-reset-cycle')
+            const startBreakButton = document.getElementById('btn-start-break-now')
 
-            if (checkButton) {
-                checkButton.addEventListener('click', async () => {
-                    await checkForUpdates()
-                })
-            }
-
-            if (installButton) {
-                installButton.addEventListener('click', async () => {
-                    await installUpdate()
-                })
-            }
-
-            if (resetCycleButton) {
-                resetCycleButton.addEventListener('click', async () => {
-                    await startBreakNow()
-                })
-            }
+            bindReliableAction(checkButton, checkForUpdates)
+            bindReliableAction(installButton, installUpdate)
+            bindReliableAction(resetCycleButton, async () => {
+                await invoke('reset_break_cycle')
+                updateTimerDisplay(await invoke('get_time_remaining'))
+            })
+            bindReliableAction(startBreakButton, startBreakNow)
 
             listen('update-download-progress', (event) => {
                 const payload = event.payload || {}
@@ -1434,12 +1611,10 @@
             const path = currentConfig.videoSource
             const videoSourceDisplay = document.getElementById('video-source-path-display')
             const playlist = document.getElementById('video-playlist')
-            const countDisplay = document.getElementById('video-count-display')
+            const generation = ++videoRefreshGeneration
 
             videoSourceDisplay.textContent = path || t('media.noSource')
             renderPlaylistMessage(playlist, 'media.loadingMetadata')
-            await loadVideoQueuePreview()
-            renderNextVideoPreview()
 
             if (playlistSortable) {
                 playlistSortable.destroy()
@@ -1447,14 +1622,22 @@
             }
 
             if (!path) {
-                countDisplay.textContent = t('media.count', { count: 0 })
+                videoQueuePreview = { nextVideoPath: '', playableVideos: [] }
+                videoLibraryLoaded = true
+                setVideoCountDisplay(0)
+                renderNextVideoPreview()
                 renderPlaylistMessage(playlist, 'media.noSourcePlaylist')
                 return
             }
 
             try {
-                const list = await invoke('get_video_list', { sourcePath: path })
-                countDisplay.textContent = t('media.count', { count: list.length })
+                const snapshot = await loadVideoLibrarySnapshot()
+                if (generation !== videoRefreshGeneration) return
+
+                const list = [...snapshot.videos]
+                videoLibraryLoaded = true
+                setVideoCountDisplay(list.length)
+                renderNextVideoPreview()
                 playlist.innerHTML = ''
 
                 if (list.length === 0) {
@@ -1463,19 +1646,18 @@
                 }
 
                 const order = Array.isArray(currentConfig.customVideoOrder) ? [...currentConfig.customVideoOrder] : []
+                const orderIndex = new Map(order.map((videoPath, index) => [videoPath, index]))
                 const disabledVideos = new Set(currentConfig.disabledVideos || [])
+                const metadataEntries = []
 
                 list.sort((left, right) => {
-                    let leftIndex = order.indexOf(left)
-                    let rightIndex = order.indexOf(right)
-
-                    if (leftIndex === -1) leftIndex = Number.MAX_SAFE_INTEGER
-                    if (rightIndex === -1) rightIndex = Number.MAX_SAFE_INTEGER
-
-                    return leftIndex - rightIndex
+                    const leftIndex = orderIndex.get(left) ?? Number.MAX_SAFE_INTEGER
+                    const rightIndex = orderIndex.get(right) ?? Number.MAX_SAFE_INTEGER
+                    return leftIndex - rightIndex || left.localeCompare(right)
                 })
 
                 for (const videoPath of list) {
+                    const filename = getVideoFilename(videoPath)
                     const listItem = document.createElement('li')
                     listItem.dataset.path = videoPath
                     listItem.className = 'playlist-item'
@@ -1490,9 +1672,11 @@
                     const checkbox = document.createElement('input')
                     checkbox.type = 'checkbox'
                     checkbox.checked = !disabledVideos.has(videoPath)
+                    checkbox.setAttribute('aria-label', t('media.videoEnabledAria', { filename }))
                     checkbox.style.flexShrink = '0'
                     checkbox.style.cursor = 'pointer'
                     checkbox.addEventListener('change', async (event) => {
+                        checkbox.disabled = true
                         if (event.target.checked) {
                             disabledVideos.delete(videoPath)
                         } else {
@@ -1510,7 +1694,6 @@
 
                     const textSpan = document.createElement('span')
                     textSpan.className = 'playlist-title'
-                    const filename = videoPath.split('\\').pop().split('/').pop()
                     textSpan.textContent = `${filename} (${t('media.loading')})`
                     metaColumn.appendChild(textSpan)
 
@@ -1525,11 +1708,11 @@
                     nextButton.type = 'button'
                     nextButton.className = 'playlist-next-button'
                     nextButton.textContent = t('media.setAsNext')
-                    nextButton.disabled = videoQueuePreview?.nextVideoPath === videoPath
+                    nextButton.disabled = disabledVideos.has(videoPath)
+                        || videoQueuePreview?.nextVideoPath === videoPath
                     nextButton.addEventListener('click', async () => {
+                        nextButton.disabled = true
                         currentConfig = await invoke('set_next_video_path', { videoPath })
-                        await loadVideoQueuePreview()
-                        renderNextVideoPreview()
                         await refreshVideoList()
                     })
 
@@ -1538,23 +1721,10 @@
                     listItem.appendChild(metaColumn)
                     listItem.appendChild(nextButton)
                     playlist.appendChild(listItem)
-
-                    const assetUrl = convertFileSrc(videoPath)
-                    const tempVideo = document.createElement('video')
-                    tempVideo.src = assetUrl
-                    tempVideo.preload = 'metadata'
-                    tempVideo.onloadedmetadata = () => {
-                        textSpan.textContent = t('media.videoDuration', {
-                            filename,
-                            duration: formatClockDuration(tempVideo.duration)
-                        })
-                        tempVideo.remove()
-                    }
-                    tempVideo.onerror = () => {
-                        textSpan.textContent = t('media.videoDurationReadError', { filename })
-                        tempVideo.remove()
-                    }
+                    metadataEntries.push({ videoPath, filename, textSpan })
                 }
+
+                void hydrateVideoDurations(metadataEntries, generation)
 
                 if (typeof Sortable !== 'undefined') {
                     playlistSortable = Sortable.create(playlist, {
@@ -1572,15 +1742,21 @@
                                 customVideoOrder: newOrder,
                                 nextVideoPath
                             })
-                            await loadVideoQueuePreview()
-                            renderNextVideoPreview()
                             await refreshVideoList()
                         }
                     })
                 }
             } catch (error) {
+                if (generation !== videoRefreshGeneration) return
+                videoLibraryLoaded = false
                 console.error('视频列表加载失败', error)
                 renderPlaylistMessage(playlist, 'media.readError')
+            }
+        }
+
+        async function refreshVideoListIfLoaded() {
+            if (videoLibraryLoaded) {
+                await refreshVideoList()
             }
         }
 
@@ -1590,6 +1766,7 @@
                     const selected = await invoke('plugin:dialog|open', { options: { directory: true } })
                     if (typeof selected === 'string' && selected.length > 0) {
                         await persistConfig({ videoSource: selected })
+                        videoDurationCache.clear()
                         await refreshVideoList()
                     }
                 } catch (error) {
@@ -1609,6 +1786,7 @@
 
                     if (typeof selected === 'string' && selected.length > 0) {
                         await persistConfig({ videoSource: selected })
+                        videoDurationCache.clear()
                         await refreshVideoList()
                     }
                 } catch (error) {
@@ -1625,6 +1803,7 @@
         async function bootstrap() {
             bindWindowControls()
             currentConfig = await configApi.loadConfig()
+            orderSystemSections()
             applyLanguage(currentConfig.language)
             renderIcons()
             bindNavigation()
@@ -1635,8 +1814,10 @@
             applyTheme(currentConfig.theme)
             await loadRuntimeInfo()
             updateTimerDisplay(await invoke('get_time_remaining'))
-            setVideoCountDisplay(0)
-            await refreshVideoList()
+            const videoCount = currentConfig.videoSource
+                ? await invoke('get_video_count', { sourcePath: currentConfig.videoSource })
+                : 0
+            setVideoCountDisplay(videoCount)
             if (currentConfig.autoCheckUpdatesEnabled) {
                 void checkForUpdates({ auto: true })
             }

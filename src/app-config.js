@@ -13,6 +13,7 @@
     breakStrategy: 'video',
     disabledVideos: [],
     customVideoOrder: [],
+    nextVideoPath: '',
     theme: 'dao',
     language: 'zh-CN',
     copyStyle: 'balanced',
@@ -21,6 +22,7 @@
   })
 
   let cachedConfig = null
+  let saveQueue = Promise.resolve()
 
   function cloneConfig(value) {
     return JSON.parse(JSON.stringify(value))
@@ -40,6 +42,7 @@
       breakStrategy: value.breakStrategy === 'fixed' ? 'fixed' : 'video',
       disabledVideos: Array.isArray(value.disabledVideos) ? [...value.disabledVideos] : [],
       customVideoOrder: Array.isArray(value.customVideoOrder) ? [...value.customVideoOrder] : [],
+      nextVideoPath: typeof value.nextVideoPath === 'string' ? value.nextVideoPath : DEFAULT_CONFIG.nextVideoPath,
       theme: value.theme === 'light' ? 'light' : 'dao',
       language: SUPPORTED_LANGUAGES.includes(value.language) ? value.language : DEFAULT_CONFIG.language,
       copyStyle: value.copyStyle === 'tao' ? 'tao' : DEFAULT_CONFIG.copyStyle,
@@ -60,15 +63,20 @@
     return cloneConfig(cachedConfig)
   }
 
-  async function saveConfig(patch = {}) {
-    const current = cachedConfig ?? (await loadConfig())
-    const nextConfig = normalizeConfig({ ...current, ...patch })
-    const saved = await window.__TAURI__.core.invoke('update_app_config', {
-      config: nextConfig
+  function saveConfig(patch = {}) {
+    const operation = saveQueue.then(async () => {
+      const current = cachedConfig ?? (await loadConfig())
+      const nextConfig = normalizeConfig({ ...current, ...patch })
+      const saved = await window.__TAURI__.core.invoke('update_app_config', {
+        config: nextConfig
+      })
+
+      cachedConfig = normalizeConfig(saved)
+      return cloneConfig(cachedConfig)
     })
 
-    cachedConfig = normalizeConfig(saved)
-    return cloneConfig(cachedConfig)
+    saveQueue = operation.catch(() => undefined)
+    return operation
   }
 
   function getCachedConfig() {

@@ -200,6 +200,11 @@
             transition: var(--transition-smooth);
         }
 
+        .island-btn:disabled {
+            cursor: not-allowed;
+            opacity: 0.32;
+        }
+
         .island-btn:hover {
             background: rgba(255, 255, 255, 0.1);
             color: var(--text-primary);
@@ -262,8 +267,9 @@
         <main class="media-vessel">
             <!-- We put a placeholder image simulating video for static preview -->
             <div id="video-placeholder"
-                style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; background:#1e293b; color:#64748b;">
+                style="width:100%; height:100%; display:flex; flex-direction:column; gap:16px; align-items:center; justify-content:center; background:#1e293b; color:#94a3b8; text-align:center; padding:32px;">
                 <i data-lucide="play-circle" style="width:64px; height:64px; opacity:0.5;"></i>
+                <p data-i18n="break.noVideoFallback">当前没有可播放的视频，本轮将按固定时长完成休息。</p>
             </div>
             <!-- Audio Recovery Notification -->
             <div id="audio-recover-overlay"
@@ -326,6 +332,7 @@
 
         const PRIMARY_BREAK_WINDOW_LABEL = 'break_window_0'
         const PROGRESS_SYNC_INTERVAL_MS = 800
+        const VIDEO_LOAD_TIMEOUT_MS = 8000
 
         let currentConfig = configApi.getCachedConfig()
         let currentMediaState = null
@@ -333,6 +340,7 @@
         let timelineIntervalId = null
         let completionVisible = false
         let lastProgressSyncAt = 0
+        let videoLoadTimeoutId = null
 
         function t(key, params = {}) {
             return i18nApi.t(key, currentConfig.language, params, currentConfig.copyStyle)
@@ -535,30 +543,42 @@
             }, 250)
         }
 
-        async function publishMediaState(videoElement, patch = {}) {
-            const nextBreakStrategy = patch.breakStrategy || currentMediaState?.breakStrategy || currentConfig.breakStrategy
-            const patchedDuration = Number(patch.breakDurationSeconds)
-            const currentDuration = Number(currentMediaState?.breakDurationSeconds)
-            const nextState = {
-                videoPath: currentMediaState?.videoPath || '',
-                muted: videoElement.muted,
-                paused: videoElement.paused,
-                fullscreen: Boolean(currentMediaState?.fullscreen),
-                fullscreenFitMode: currentMediaState?.fullscreenFitMode || currentConfig.fullscreenFitMode || 'cover',
-                currentTime: videoElement.currentTime || 0,
-                breakStrategy: nextBreakStrategy,
-                breakDurationSeconds: Number.isFinite(patchedDuration) && patchedDuration > 0
-                    ? patchedDuration
-                    : (Number.isFinite(currentDuration) && currentDuration > 0
-                        ? currentDuration
-                        : (nextBreakStrategy === 'fixed' ? resolveBreakDurationSeconds() : 0)),
-                sessionStartedAtMs: currentMediaState?.sessionStartedAtMs || Date.now(),
-                updatedAtMs: Date.now(),
-                ...patch
+        async function sendMediaIntent(action) {
+            if (!currentMediaState?.sessionStartedAtMs) {
+                return currentMediaState
             }
 
-            currentMediaState = await invoke('update_break_media_state', { state: nextState })
-            return currentMediaState
+            return invoke('apply_break_media_intent_command', {
+                request: {
+                    sessionStartedAtMs: currentMediaState.sessionStartedAtMs,
+                    action
+                }
+            })
+        }
+
+        function clearVideoLoadTimeout() {
+            if (videoLoadTimeoutId) {
+                window.clearTimeout(videoLoadTimeoutId)
+                videoLoadTimeoutId = null
+            }
+        }
+
+        function armVideoLoadTimeout(videoElement, videoPath) {
+            clearVideoLoadTimeout()
+            if (!videoPath || !isPrimaryBreakWindow()) {
+                return
+            }
+
+            videoLoadTimeoutId = window.setTimeout(() => {
+                if (videoElement.dataset.videoPath !== videoPath || videoElement.readyState >= 1) {
+                    return
+                }
+
+                sendMediaIntent({
+                    kind: 'reportLoadFailure',
+                    fallbackDurationSeconds: Math.max(1, Number(currentConfig.breakMinutes) || 1) * 60
+                }).catch(console.error)
+            }, VIDEO_LOAD_TIMEOUT_MS)
         }
 
         function syncVideoPlayback(videoElement, nextState, recoverOverlay) {
@@ -585,6 +605,9 @@
                 console.error('同步播放失败，降级为静音恢复模式。', error)
                 videoElement.muted = true
                 recoverOverlay.style.display = 'block'
+                if (isPrimaryBreakWindow()) {
+                    sendMediaIntent({ kind: 'setMuted', muted: true }).catch(console.error)
+                }
             })
         }
 
@@ -606,6 +629,19 @@
             return rawTargetTime
         }
 
+        function isStaleMediaState(nextState) {
+            if (!currentMediaState) return false
+
+            const currentSession = Number(currentMediaState.sessionStartedAtMs) || 0
+            const nextSession = Number(nextState?.sessionStartedAtMs) || 0
+            if (nextSession < currentSession) return true
+            if (nextSession > currentSession) return false
+
+            const currentRevision = Number(currentMediaState.revision) || 0
+            const nextRevision = Number(nextState?.revision) || 0
+            return nextRevision <= currentRevision
+        }
+
         async function applyMediaState(
             videoElement,
             placeholder,
@@ -615,19 +651,32 @@
             fullscreenButton,
             nextState
         ) {
+            if (!nextState || isStaleMediaState(nextState)) {
+                return
+            }
+
+            const previousState = currentMediaState
+            const videoPathChanged = previousState?.videoPath !== nextState.videoPath
+            const mutedChanged = previousState?.muted !== nextState.muted
+            const pausedChanged = previousState?.paused !== nextState.paused
+            const fullscreenChanged = previousState?.fullscreen !== nextState.fullscreen
+            const fitModeChanged = previousState?.fullscreenFitMode !== nextState.fullscreenFitMode
+            const strategyChanged = previousState?.breakStrategy !== nextState.breakStrategy
             currentMediaState = nextState
-            videoElement.loop = nextState.breakStrategy === 'fixed'
             suppressMediaEvents = true
+            videoElement.loop = nextState.breakStrategy === 'fixed'
 
             if (nextState.videoPath) {
-                const assetUrl = convertFileSrc(nextState.videoPath)
-                if (videoElement.dataset.videoPath !== nextState.videoPath) {
+                if (videoPathChanged) {
+                    const assetUrl = convertFileSrc(nextState.videoPath)
                     videoElement.dataset.videoPath = nextState.videoPath
                     videoElement.src = assetUrl
+                    armVideoLoadTimeout(videoElement, nextState.videoPath)
                 }
                 videoElement.style.display = 'block'
                 placeholder.style.display = 'none'
-            } else {
+            } else if (videoPathChanged || videoElement.dataset.videoPath) {
+                clearVideoLoadTimeout()
                 videoElement.pause()
                 videoElement.removeAttribute('src')
                 videoElement.load()
@@ -635,14 +684,28 @@
                 videoElement.style.display = 'none'
                 placeholder.style.display = 'flex'
             }
+            const hasVideo = Boolean(nextState.videoPath)
+            muteButton.disabled = !hasVideo
+            playButton.disabled = !hasVideo
 
-            videoElement.muted = nextState.muted
-            setMediaFullscreen(nextState.fullscreen)
-            applyVideoFitMode(videoElement, nextState)
+            if (mutedChanged) {
+                videoElement.muted = nextState.muted
+                updateMuteButton(muteButton, nextState.muted)
+            }
+            if (fullscreenChanged) {
+                setMediaFullscreen(nextState.fullscreen)
+                updateFullscreenButton(fullscreenButton, nextState.fullscreen)
+            }
+            if (fullscreenChanged || fitModeChanged) {
+                applyVideoFitMode(videoElement, nextState)
+            }
+            if (pausedChanged) {
+                updatePlayButton(playButton, nextState.paused)
+            }
 
-            if (nextState.videoPath) {
+            if (nextState.videoPath && !isPrimaryBreakWindow()) {
                 const targetTime = resolveSyncedTime(videoElement, nextState)
-                if (Math.abs((videoElement.currentTime || 0) - targetTime) > 0.35) {
+                if (Math.abs((videoElement.currentTime || 0) - targetTime) > 0.75) {
                     try {
                         videoElement.currentTime = targetTime
                     } catch (error) {
@@ -651,11 +714,9 @@
                 }
             }
 
-            updateMuteButton(muteButton, nextState.muted)
-            updatePlayButton(playButton, nextState.paused)
-            updateFullscreenButton(fullscreenButton, nextState.fullscreen)
-
-            syncVideoPlayback(videoElement, nextState, recoverOverlay)
+            if (videoPathChanged || pausedChanged || strategyChanged) {
+                syncVideoPlayback(videoElement, nextState, recoverOverlay)
+            }
             suppressMediaEvents = false
         }
 
@@ -674,10 +735,9 @@
             }
 
             lastProgressSyncAt = now
-            await publishMediaState(videoElement, {
-                paused: false,
-                currentTime: videoElement.currentTime || 0,
-                updatedAtMs: now
+            await sendMediaIntent({
+                kind: 'reportProgress',
+                currentTime: videoElement.currentTime || 0
             })
         }
 
@@ -713,7 +773,7 @@
             })
 
             renderIcons()
-            currentMediaState = await invoke('get_break_media_state')
+            const initialMediaState = await invoke('get_break_media_state')
 
             skipButton.addEventListener('click', closeAllWindows)
             finishButton.addEventListener('click', closeAllWindows)
@@ -730,54 +790,51 @@
                 dynamicIsland.style.display = 'flex'
 
                 volumeButton.addEventListener('click', async () => {
-                    await publishMediaState(videoElement, {
-                        muted: !currentMediaState.muted
-                    })
+                    await sendMediaIntent({ kind: 'toggleMuted' })
                 })
 
                 playButton.addEventListener('click', async () => {
-                    await publishMediaState(videoElement, {
-                        paused: !currentMediaState.paused,
+                    await sendMediaIntent({
+                        kind: 'togglePaused',
                         currentTime: videoElement.currentTime || 0
                     })
                 })
 
                 fullscreenButton.addEventListener('click', async () => {
-                    await publishMediaState(videoElement, {
-                        fullscreen: !currentMediaState.fullscreen
-                    })
+                    await sendMediaIntent({ kind: 'toggleFullscreen' })
                 })
             }
 
             vesselElement.addEventListener('click', async () => {
                 if (recoverOverlay.style.display === 'block') {
-                    await publishMediaState(videoElement, { muted: false })
+                    await sendMediaIntent({ kind: 'setMuted', muted: false })
                     return
                 }
 
-                await publishMediaState(videoElement, {
-                    fullscreen: !currentMediaState.fullscreen
-                })
+                await sendMediaIntent({ kind: 'toggleFullscreen' })
             })
 
-            if (!currentMediaState.videoPath) {
+            if (!initialMediaState.videoPath) {
                 console.warn('未配置视频源，休息页将保持占位态。')
             }
 
             videoElement.volume = 1.0
-            await applyMediaState(
-                videoElement,
-                placeholder,
-                recoverOverlay,
-                volumeButton,
-                playButton,
-                fullscreenButton,
-                currentMediaState
-            )
+            if (!currentMediaState) {
+                await applyMediaState(
+                    videoElement,
+                    placeholder,
+                    recoverOverlay,
+                    volumeButton,
+                    playButton,
+                    fullscreenButton,
+                    initialMediaState
+                )
+            }
 
             startTimelineLoop(videoElement, progressFill, countdownValue, completionPanel)
 
             videoElement.addEventListener('loadedmetadata', () => {
+                clearVideoLoadTimeout()
                 updateTimeline(videoElement, progressFill, countdownValue, completionPanel)
                 if (
                     isPrimaryBreakWindow()
@@ -785,8 +842,9 @@
                     && Number.isFinite(videoElement.duration)
                     && videoElement.duration > 0
                 ) {
-                    publishMediaState(videoElement, {
-                        breakDurationSeconds: videoElement.duration
+                    sendMediaIntent({
+                        kind: 'reportDuration',
+                        duration: videoElement.duration
                     }).catch(console.error)
                 }
             })
@@ -804,29 +862,12 @@
                 maybePublishPlaybackProgress(videoElement).catch(console.error)
             })
 
-            videoElement.addEventListener('pause', async () => {
+            videoElement.addEventListener('pause', () => {
                 updateTimeline(videoElement, progressFill, countdownValue, completionPanel)
-                if (suppressMediaEvents) return
-                await publishMediaState(videoElement, {
-                    paused: true,
-                    currentTime: videoElement.currentTime || 0
-                })
             })
 
-            videoElement.addEventListener('play', async () => {
+            videoElement.addEventListener('play', () => {
                 updateTimeline(videoElement, progressFill, countdownValue, completionPanel)
-                if (suppressMediaEvents) return
-                await publishMediaState(videoElement, {
-                    paused: false,
-                    currentTime: videoElement.currentTime || 0
-                })
-            })
-
-            videoElement.addEventListener('volumechange', async () => {
-                if (suppressMediaEvents) return
-                await publishMediaState(videoElement, {
-                    muted: videoElement.muted
-                })
             })
 
             videoElement.addEventListener('ended', async () => {
@@ -837,13 +878,26 @@
                     return
                 }
 
-                await publishMediaState(videoElement, {
-                    paused: true,
+                await sendMediaIntent({
+                    kind: 'reportEnded',
                     currentTime: videoElement.duration || videoElement.currentTime || 0
                 })
             })
 
+            videoElement.addEventListener('error', () => {
+                clearVideoLoadTimeout()
+                if (!isPrimaryBreakWindow()) {
+                    return
+                }
+
+                sendMediaIntent({
+                    kind: 'reportLoadFailure',
+                    fallbackDurationSeconds: Math.max(1, Number(currentConfig.breakMinutes) || 1) * 60
+                }).catch(console.error)
+            })
+
             window.addEventListener('beforeunload', () => {
+                clearVideoLoadTimeout()
                 stopTimelineLoop()
                 unlistenBreakState()
             }, { once: true })

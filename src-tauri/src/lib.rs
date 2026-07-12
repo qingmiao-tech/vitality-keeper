@@ -16,6 +16,7 @@ const DEFAULT_BREAK_MINUTES: u64 = 5;
 const DEFAULT_POSTPONE_SECONDS: u64 = 5 * 60;
 const DEFAULT_LANGUAGE: &str = "zh-CN";
 const MAX_POSTPONES_PER_FLOW: u8 = 3;
+const DND_RECHECK_SECONDS: u64 = 60;
 const WINDOWS_APP_USER_MODEL_ID: &str = "com.kingmo.vitality-keeper";
 const DEFAULT_RESET_CYCLE_SHORTCUT: &str = "control+alt+KeyQ";
 const ARABIC_LANGUAGE: &str = "ar";
@@ -52,6 +53,33 @@ fn get_idle_time() -> u64 {
 #[cfg(not(windows))]
 fn get_idle_time() -> u64 {
     0
+}
+
+fn dnd_should_defer_break(enabled: bool, system_busy: bool) -> bool {
+    enabled && system_busy
+}
+
+#[cfg(windows)]
+fn is_system_presenting() -> bool {
+    use windows::Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
+
+    unsafe {
+        SHQueryUserNotificationState()
+            .map(|state| {
+                state == QUNS_BUSY
+                    || state == QUNS_PRESENTATION_MODE
+                    || state == QUNS_RUNNING_D3D_FULL_SCREEN
+            })
+            .unwrap_or(false)
+    }
+}
+
+#[cfg(not(windows))]
+fn is_system_presenting() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -195,6 +223,16 @@ fn app_display_name(config: &AppConfig) -> &'static str {
     }
 }
 
+fn break_window_title(config: &AppConfig) -> &'static str {
+    if is_english(config) {
+        "Break Time - Vitality Keeper"
+    } else if is_arabic(config) {
+        "وقت الاستراحة - حارس الحيوية"
+    } else {
+        "筑基休息中 - 元气守恒"
+    }
+}
+
 fn tray_timer_label(config: &AppConfig, mins: u64, secs: u64) -> String {
     if is_english(config) {
         format!("⏱ Next break: {:02}:{:02}", mins, secs)
@@ -255,7 +293,10 @@ fn tray_postpone_menu_label(config: &AppConfig, active: bool, remaining_times: u
     } else if is_english(config) {
         format!("Postpone Break (limit {})", MAX_POSTPONES_PER_FLOW)
     } else if is_arabic(config) {
-        format!("تأجيل الاستراحة (الحد الأقصى {} مرات)", MAX_POSTPONES_PER_FLOW)
+        format!(
+            "تأجيل الاستراحة (الحد الأقصى {} مرات)",
+            MAX_POSTPONES_PER_FLOW
+        )
     } else {
         format!("推迟休息 (上限 {} 次)", MAX_POSTPONES_PER_FLOW)
     }
@@ -318,6 +359,42 @@ struct AppConfigState {
     current: Mutex<AppConfig>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct AppConfigChanges {
+    autostart: bool,
+    shortcut: bool,
+    timer: bool,
+    video_queue: bool,
+}
+
+fn classify_app_config_changes(
+    previous: &AppConfig,
+    next: &AppConfig,
+    reset_timer: bool,
+) -> AppConfigChanges {
+    AppConfigChanges {
+        autostart: previous.autostart_enabled != next.autostart_enabled,
+        shortcut: previous.reset_cycle_shortcut != next.reset_cycle_shortcut,
+        timer: reset_timer
+            || previous.work_minutes != next.work_minutes
+            || previous.break_minutes != next.break_minutes,
+        video_queue: previous.video_source != next.video_source
+            || previous.disabled_videos != next.disabled_videos
+            || previous.custom_video_order != next.custom_video_order,
+    }
+}
+
+fn emit_dashboard_timer_tick(app: &tauri::AppHandle, seconds: u64) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let visible = window.is_visible().unwrap_or(false);
+    let minimized = window.is_minimized().unwrap_or(false);
+    if visible && !minimized {
+        let _ = window.emit("timer-tick", seconds);
+    }
+}
+
 struct ShortcutRegistrationState {
     reset_cycle_registered: Mutex<bool>,
     current_reset_cycle_shortcut: Mutex<String>,
@@ -342,6 +419,30 @@ struct BreakFlowState {
     current: Mutex<BreakFlowSession>,
 }
 
+struct BreakWindowLaunchState {
+    launching: Mutex<bool>,
+}
+
+fn begin_break_window_launch(state: &BreakWindowLaunchState) -> bool {
+    let mut launching = state.launching.lock().unwrap();
+    if *launching {
+        return false;
+    }
+    *launching = true;
+    true
+}
+
+fn finish_break_window_launch(state: &BreakWindowLaunchState) {
+    *state.launching.lock().unwrap() = false;
+}
+
+fn is_break_window_launching(app: &tauri::AppHandle) -> bool {
+    *app.state::<BreakWindowLaunchState>()
+        .launching
+        .lock()
+        .unwrap()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct BreakMediaState {
@@ -355,6 +456,7 @@ struct BreakMediaState {
     break_duration_seconds: f64,
     session_started_at_ms: u64,
     updated_at_ms: u64,
+    revision: u64,
 }
 
 impl Default for BreakMediaState {
@@ -370,6 +472,7 @@ impl Default for BreakMediaState {
             break_duration_seconds: 0.0,
             session_started_at_ms: 0,
             updated_at_ms: 0,
+            revision: 0,
         }
     }
 }
@@ -404,6 +507,109 @@ impl BreakMediaState {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BreakMediaIntentRequest {
+    session_started_at_ms: u64,
+    action: BreakMediaAction,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum BreakMediaAction {
+    ToggleMuted,
+    SetMuted { muted: bool },
+    TogglePaused { current_time: f64 },
+    ToggleFullscreen,
+    ReportProgress { current_time: f64 },
+    ReportDuration { duration: f64 },
+    ReportEnded { current_time: f64 },
+    ReportLoadFailure { fallback_duration_seconds: f64 },
+}
+
+fn apply_break_media_intent(
+    state: &mut BreakMediaState,
+    request: BreakMediaIntentRequest,
+    updated_at_ms: u64,
+) -> bool {
+    if state.session_started_at_ms == 0
+        || state.session_started_at_ms != request.session_started_at_ms
+    {
+        return false;
+    }
+
+    match request.action {
+        BreakMediaAction::ToggleMuted => {
+            state.muted = !state.muted;
+        }
+        BreakMediaAction::SetMuted { muted } => {
+            if state.muted == muted {
+                return false;
+            }
+            state.muted = muted;
+        }
+        BreakMediaAction::TogglePaused { current_time } => {
+            state.paused = !state.paused;
+            if current_time.is_finite() {
+                state.current_time = current_time.max(0.0);
+            }
+        }
+        BreakMediaAction::ToggleFullscreen => {
+            state.fullscreen = !state.fullscreen;
+        }
+        BreakMediaAction::ReportProgress { current_time } => {
+            if state.paused
+                || !current_time.is_finite()
+                || current_time + 0.25 < state.current_time
+                || (current_time - state.current_time).abs() < 0.05
+            {
+                return false;
+            }
+            state.current_time = current_time.max(0.0);
+        }
+        BreakMediaAction::ReportDuration { duration } => {
+            if state.break_strategy != "video"
+                || !duration.is_finite()
+                || duration <= 0.0
+                || (duration - state.break_duration_seconds).abs() < 0.05
+            {
+                return false;
+            }
+            state.break_duration_seconds = duration;
+        }
+        BreakMediaAction::ReportEnded { current_time } => {
+            state.paused = true;
+            if current_time.is_finite() {
+                state.current_time = current_time.max(state.current_time);
+            }
+        }
+        BreakMediaAction::ReportLoadFailure {
+            fallback_duration_seconds,
+        } => {
+            if state.video_path.is_empty() && state.break_strategy == "fixed" {
+                return false;
+            }
+            state.video_path.clear();
+            state.paused = false;
+            state.current_time = 0.0;
+            state.break_strategy = "fixed".to_string();
+            state.break_duration_seconds = if fallback_duration_seconds.is_finite() {
+                fallback_duration_seconds.max(1.0)
+            } else {
+                1.0
+            };
+        }
+    }
+
+    state.revision = state.revision.saturating_add(1);
+    state.updated_at_ms = updated_at_ms;
+    true
+}
+
 struct BreakMediaStateStore {
     current: Mutex<BreakMediaState>,
 }
@@ -412,6 +618,7 @@ struct BreakMediaStateStore {
 #[serde(rename_all = "camelCase")]
 struct RuntimeInfo {
     version: String,
+    dnd_supported: bool,
     reset_cycle_shortcut_registered: bool,
     reset_cycle_shortcut: String,
 }
@@ -491,17 +698,9 @@ fn close_break_windows(app: &tauri::AppHandle) {
 }
 
 fn is_break_window_showing(app: &tauri::AppHandle) -> bool {
-    if app
-        .webview_windows()
+    app.webview_windows()
         .keys()
         .any(|label| label.starts_with("break_window_"))
-    {
-        return true;
-    }
-
-    let break_state = app.state::<BreakMediaStateStore>();
-    let media_state = break_state.current.lock().unwrap();
-    media_state.session_started_at_ms > 0
 }
 
 fn clear_break_media_state(app: &tauri::AppHandle) {
@@ -509,20 +708,24 @@ fn clear_break_media_state(app: &tauri::AppHandle) {
     *break_state.current.lock().unwrap() = BreakMediaState::default();
 }
 
-fn show_break_windows(app: &tauri::AppHandle) {
+fn show_break_windows(
+    app: &tauri::AppHandle,
+    expected_session_started_at_ms: u64,
+) -> Result<usize, String> {
+    let config = app
+        .state::<AppConfigState>()
+        .current
+        .lock()
+        .unwrap()
+        .clone();
     let monitors = match app.available_monitors() {
         Ok(monitors) if !monitors.is_empty() => monitors,
-        Ok(_) => {
-            eprintln!("未检测到可用显示器，无法打开休息窗口。");
-            return;
-        }
-        Err(error) => {
-            eprintln!("获取显示器列表失败：{error}");
-            return;
-        }
+        Ok(_) => return Err("未检测到可用显示器，无法打开休息窗口。".to_string()),
+        Err(error) => return Err(format!("获取显示器列表失败：{error}")),
     };
 
     let mut primary_window: Option<tauri::WebviewWindow> = None;
+    let mut shown_window_count = 0;
 
     for (index, monitor) in monitors.iter().enumerate() {
         let label = format!("break_window_{}", index);
@@ -531,18 +734,16 @@ fn show_break_windows(app: &tauri::AppHandle) {
         } else {
             let position = monitor.position();
             let size = monitor.size();
-            let builder = WebviewWindowBuilder::new(
-                app,
-                label.clone(),
-                WebviewUrl::App("break.html".into()),
-            )
-            .decorations(false)
-            .shadow(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .visible(false)
-            .focused(false);
+            let builder =
+                WebviewWindowBuilder::new(app, label.clone(), WebviewUrl::App("break.html".into()))
+                    .title(break_window_title(&config))
+                    .decorations(false)
+                    .shadow(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .resizable(false)
+                    .visible(false)
+                    .focused(false);
 
             #[cfg(not(target_os = "macos"))]
             let builder = builder.transparent(true);
@@ -562,7 +763,22 @@ fn show_break_windows(app: &tauri::AppHandle) {
             window
         };
 
-        let _ = window.show();
+        let active_session_started_at_ms = app
+            .state::<BreakMediaStateStore>()
+            .current
+            .lock()
+            .unwrap()
+            .session_started_at_ms;
+        if active_session_started_at_ms != expected_session_started_at_ms {
+            let _ = window.close();
+            continue;
+        }
+
+        if let Err(error) = window.show() {
+            eprintln!("显示休息窗口 {label} 失败：{error}");
+            continue;
+        }
+        shown_window_count += 1;
         if index == 0 {
             primary_window = Some(window);
         }
@@ -571,45 +787,75 @@ fn show_break_windows(app: &tauri::AppHandle) {
     if let Some(window) = primary_window {
         let _ = window.set_focus();
     }
+
+    if shown_window_count == 0 {
+        Err("休息窗口创建失败，请稍后重试。".to_string())
+    } else {
+        Ok(shown_window_count)
+    }
 }
 
-fn begin_break_session(app: &tauri::AppHandle, config: AppConfig) {
-    ensure_break_flow_active(app);
-    let mut next_config = config;
-    let break_media_state = create_break_media_state(&mut next_config);
-    let _ = replace_runtime_config(app, next_config, false);
-    let break_media_state = match replace_break_media_state(app, break_media_state) {
-        Ok(state) => state,
-        Err(error) => {
-            eprintln!("更新休息媒体状态失败：{error}");
-            return;
-        }
-    };
-    show_break_windows(app);
-    let _ = app.emit("break-media-state-changed", break_media_state);
-}
-
-fn start_break_now(app: &tauri::AppHandle) {
-    if is_break_window_showing(app) {
-        show_break_windows(app);
-        let break_state = app.state::<BreakMediaStateStore>();
-        let media_state = break_state.current.lock().unwrap().clone();
-        let _ = app.emit("break-media-state-changed", media_state);
-        return;
+fn begin_break_session(app: &tauri::AppHandle, config: AppConfig) -> Result<(), String> {
+    let launch_state = app.state::<BreakWindowLaunchState>();
+    if !begin_break_window_launch(&launch_state) {
+        return Ok(());
     }
 
-    let config = app.state::<AppConfigState>().current.lock().unwrap().clone();
-    begin_break_session(app, config);
+    let result = (|| {
+        ensure_break_flow_active(app);
+        let mut next_config = config;
+        let break_media_state = create_break_media_state(&mut next_config);
+        replace_runtime_config(app, next_config, false)?;
+        let break_media_state = replace_break_media_state(app, break_media_state)?;
+        show_break_windows(app, break_media_state.session_started_at_ms)?;
+        app.emit("break-media-state-changed", break_media_state)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+
+    finish_break_window_launch(&launch_state);
+    if result.is_err() {
+        clear_break_media_state(app);
+        close_break_windows(app);
+    }
+    result
+}
+
+fn start_break_now(app: &tauri::AppHandle) -> Result<(), String> {
+    if is_break_window_launching(app) {
+        return Ok(());
+    }
+
+    if is_break_window_showing(app) {
+        let break_state = app.state::<BreakMediaStateStore>();
+        let media_state = break_state.current.lock().unwrap().clone();
+        if media_state.session_started_at_ms == 0 {
+            close_break_windows(app);
+        } else {
+            show_break_windows(app, media_state.session_started_at_ms)?;
+            let _ = app.emit("break-media-state-changed", media_state);
+            return Ok(());
+        }
+    }
+
+    let config = app
+        .state::<AppConfigState>()
+        .current
+        .lock()
+        .unwrap()
+        .clone();
+    begin_break_session(app, config)?;
     let state = app.state::<TimerState>();
     let work_duration = *state.work_duration.lock().unwrap();
     *state.time_remaining.lock().unwrap() = work_duration;
     *state.is_paused.lock().unwrap() = false;
-    let _ = app.emit("timer-tick", work_duration);
+    emit_dashboard_timer_tick(app, work_duration);
+    Ok(())
 }
 
 #[tauri::command]
-fn start_break_now_command(app: tauri::AppHandle) {
-    start_break_now(&app);
+async fn start_break_now_command(app: tauri::AppHandle) -> Result<(), String> {
+    start_break_now(&app)
 }
 
 fn finalize_break_flow(app: &tauri::AppHandle) {
@@ -621,7 +867,7 @@ fn finalize_break_flow(app: &tauri::AppHandle) {
     clear_break_media_state(app);
     reset_break_flow_state(app);
     close_break_windows(app);
-    let _ = app.emit("timer-tick", work_duration);
+    emit_dashboard_timer_tick(app, work_duration);
 }
 
 fn reset_focus_cycle(app: &tauri::AppHandle) {
@@ -632,7 +878,12 @@ fn reset_focus_cycle(app: &tauri::AppHandle) {
 }
 
 fn postpone_current_break(app: &tauri::AppHandle, delay_seconds: u64) -> Result<(), String> {
-    let config = app.state::<AppConfigState>().current.lock().unwrap().clone();
+    let config = app
+        .state::<AppConfigState>()
+        .current
+        .lock()
+        .unwrap()
+        .clone();
     let break_flow_state = app.state::<BreakFlowState>();
     let mut session = break_flow_state.current.lock().unwrap();
 
@@ -723,7 +974,8 @@ fn apply_reset_cycle_shortcut_registration(
                 let rollback_registered = rollback_result.is_ok();
                 *shortcut_state.reset_cycle_registered.lock().unwrap() = rollback_registered;
                 if rollback_registered {
-                    *shortcut_state.current_reset_cycle_shortcut.lock().unwrap() = previous_shortcut.clone();
+                    *shortcut_state.current_reset_cycle_shortcut.lock().unwrap() =
+                        previous_shortcut.clone();
                 } else {
                     *shortcut_state.current_reset_cycle_shortcut.lock().unwrap() = String::new();
                 }
@@ -778,21 +1030,24 @@ fn persist_app_config(app: &tauri::AppHandle, config: &AppConfig) -> Result<(), 
     store.save().map_err(|error| error.to_string())
 }
 
-fn replace_runtime_config(app: &tauri::AppHandle, config: AppConfig, reset_timer: bool) -> Result<AppConfig, String> {
+fn replace_runtime_config(
+    app: &tauri::AppHandle,
+    config: AppConfig,
+    reset_timer: bool,
+) -> Result<AppConfig, String> {
     let mut normalized = config.normalized();
-    if let Ok(registered) = sync_autostart_state(app, normalized.autostart_enabled) {
-        normalized.autostart_enabled = registered;
+    let state = app.state::<AppConfigState>();
+    let previous = state.current.lock().unwrap().clone();
+    let changes = classify_app_config_changes(&previous, &normalized, reset_timer);
+
+    if changes.autostart {
+        if let Ok(registered) = sync_autostart_state(app, normalized.autostart_enabled) {
+            normalized.autostart_enabled = registered;
+        }
     }
 
-    let shortcut_state = app.state::<ShortcutRegistrationState>();
-    let previous_shortcut = shortcut_state
-        .current_reset_cycle_shortcut
-        .lock()
-        .unwrap()
-        .clone();
-    let previous_registered = *shortcut_state.reset_cycle_registered.lock().unwrap();
-
-    if normalized.reset_cycle_shortcut != previous_shortcut || !previous_registered {
+    if changes.shortcut {
+        let shortcut_state = app.state::<ShortcutRegistrationState>();
         apply_reset_cycle_shortcut_registration(app, &normalized.reset_cycle_shortcut)?;
         normalized.reset_cycle_shortcut = shortcut_state
             .current_reset_cycle_shortcut
@@ -801,11 +1056,14 @@ fn replace_runtime_config(app: &tauri::AppHandle, config: AppConfig, reset_timer
             .clone();
     }
 
-    normalize_next_video_path(&mut normalized);
+    if changes.video_queue {
+        normalize_next_video_path(&mut normalized);
+    }
     persist_app_config(app, &normalized)?;
-    sync_timer_state(app, &normalized, reset_timer);
+    if changes.timer {
+        sync_timer_state(app, &normalized, reset_timer);
+    }
 
-    let state = app.state::<AppConfigState>();
     *state.current.lock().unwrap() = normalized.clone();
 
     Ok(normalized)
@@ -817,11 +1075,16 @@ fn resolve_playable_videos(config: &AppConfig) -> Vec<String> {
     }
 
     let videos = get_video_list(config.video_source.clone());
+    resolve_playable_videos_from(config, &videos)
+}
+
+fn resolve_playable_videos_from(config: &AppConfig, videos: &[String]) -> Vec<String> {
     if videos.is_empty() {
-        return videos;
+        return Vec::new();
     }
 
-    let disabled_videos: HashSet<&str> = config.disabled_videos.iter().map(String::as_str).collect();
+    let disabled_videos: HashSet<&str> =
+        config.disabled_videos.iter().map(String::as_str).collect();
     let mut enabled_videos: Vec<String> = videos
         .iter()
         .filter(|path| !disabled_videos.contains(path.as_str()))
@@ -829,7 +1092,7 @@ fn resolve_playable_videos(config: &AppConfig) -> Vec<String> {
         .collect();
 
     if enabled_videos.is_empty() {
-        enabled_videos = videos.clone();
+        enabled_videos = videos.to_vec();
     }
 
     let custom_order: HashMap<&str, usize> = config
@@ -840,8 +1103,14 @@ fn resolve_playable_videos(config: &AppConfig) -> Vec<String> {
         .collect();
 
     enabled_videos.sort_by(|left, right| {
-        let left_index = custom_order.get(left.as_str()).copied().unwrap_or(usize::MAX);
-        let right_index = custom_order.get(right.as_str()).copied().unwrap_or(usize::MAX);
+        let left_index = custom_order
+            .get(left.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
+        let right_index = custom_order
+            .get(right.as_str())
+            .copied()
+            .unwrap_or(usize::MAX);
 
         left_index.cmp(&right_index).then_with(|| left.cmp(right))
     });
@@ -878,31 +1147,68 @@ fn select_break_video(config: &mut AppConfig) -> String {
     selected
 }
 
-fn create_break_media_state(config: &mut AppConfig) -> BreakMediaState {
-    let session_started_at_ms = current_unix_ms();
+fn build_break_media_state(
+    config: &AppConfig,
+    video_path: String,
+    session_started_at_ms: u64,
+) -> BreakMediaState {
+    let break_strategy = if config.break_strategy == "fixed" || video_path.is_empty() {
+        "fixed"
+    } else {
+        "video"
+    };
+
     BreakMediaState {
-        video_path: select_break_video(config),
+        video_path,
         fullscreen: config.fullscreen,
         fullscreen_fit_mode: config.fullscreen_fit_mode.clone(),
-        break_strategy: config.break_strategy.clone(),
-        break_duration_seconds: if config.break_strategy == "fixed" {
+        break_strategy: break_strategy.to_string(),
+        break_duration_seconds: if break_strategy == "fixed" {
             (config.break_minutes * 60) as f64
         } else {
             0.0
         },
         session_started_at_ms,
         updated_at_ms: session_started_at_ms,
+        revision: 1,
         ..BreakMediaState::default()
     }
 }
 
-fn replace_break_media_state(app: &tauri::AppHandle, state: BreakMediaState) -> Result<BreakMediaState, String> {
+fn create_break_media_state(config: &mut AppConfig) -> BreakMediaState {
+    let video_path = select_break_video(config);
+    build_break_media_state(config, video_path, current_unix_ms())
+}
+
+fn replace_break_media_state(
+    app: &tauri::AppHandle,
+    state: BreakMediaState,
+) -> Result<BreakMediaState, String> {
     let normalized = state.normalized();
     let state_store = app.state::<BreakMediaStateStore>();
     *state_store.current.lock().unwrap() = normalized.clone();
     app.emit("break-media-state-changed", normalized.clone())
         .map_err(|error| error.to_string())?;
     Ok(normalized)
+}
+
+#[tauri::command]
+fn apply_break_media_intent_command(
+    app: tauri::AppHandle,
+    request: BreakMediaIntentRequest,
+) -> Result<BreakMediaState, String> {
+    let state_store = app.state::<BreakMediaStateStore>();
+    let mut state = state_store.current.lock().unwrap();
+    let changed = apply_break_media_intent(&mut state, request, current_unix_ms());
+    let snapshot = state.clone();
+    drop(state);
+
+    if changed {
+        app.emit("break-media-state-changed", snapshot.clone())
+            .map_err(|error| error.to_string())?;
+    }
+
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -922,18 +1228,30 @@ fn update_app_config(app: tauri::AppHandle, config: AppConfig) -> Result<AppConf
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct VideoQueuePreview {
+struct VideoLibrarySnapshot {
+    videos: Vec<String>,
     next_video_path: String,
     playable_videos: Vec<String>,
 }
 
 #[tauri::command]
-fn get_video_queue_preview(state: tauri::State<AppConfigState>) -> VideoQueuePreview {
-    let mut config = state.current.lock().unwrap().clone().normalized();
-    normalize_next_video_path(&mut config);
-    VideoQueuePreview {
-        next_video_path: config.next_video_path.clone(),
-        playable_videos: resolve_playable_videos(&config),
+fn get_video_library_snapshot(state: tauri::State<AppConfigState>) -> VideoLibrarySnapshot {
+    let config = state.current.lock().unwrap().clone().normalized();
+    let videos = get_video_list(config.video_source.clone());
+    let playable_videos = resolve_playable_videos_from(&config, &videos);
+    let next_video_path = if playable_videos
+        .iter()
+        .any(|path| path == &config.next_video_path)
+    {
+        config.next_video_path
+    } else {
+        playable_videos.first().cloned().unwrap_or_default()
+    };
+
+    VideoLibrarySnapshot {
+        videos,
+        next_video_path,
+        playable_videos,
     }
 }
 
@@ -941,6 +1259,16 @@ fn get_video_queue_preview(state: tauri::State<AppConfigState>) -> VideoQueuePre
 fn set_next_video_path(app: tauri::AppHandle, video_path: String) -> Result<AppConfig, String> {
     let state = app.state::<AppConfigState>();
     let mut config = state.current.lock().unwrap().clone();
+    let playable_videos = resolve_playable_videos(&config);
+    if !playable_videos.iter().any(|path| path == &video_path) {
+        return Err(if is_english(&config) {
+            "The selected video is unavailable or disabled.".to_string()
+        } else if is_arabic(&config) {
+            "الفيديو المحدد غير متاح أو غير مفعّل.".to_string()
+        } else {
+            "所选视频不可用或已停用。".to_string()
+        });
+    }
     config.next_video_path = video_path;
     replace_runtime_config(&app, config, false)
 }
@@ -965,6 +1293,7 @@ fn get_runtime_info(app: tauri::AppHandle) -> RuntimeInfo {
         .clone();
     RuntimeInfo {
         version: app.package_info().version.to_string(),
+        dnd_supported: cfg!(windows),
         reset_cycle_shortcut_registered,
         reset_cycle_shortcut,
     }
@@ -1065,14 +1394,6 @@ fn get_break_media_state(state: tauri::State<BreakMediaStateStore>) -> BreakMedi
 }
 
 #[tauri::command]
-fn update_break_media_state(
-    app: tauri::AppHandle,
-    state: BreakMediaState,
-) -> Result<BreakMediaState, String> {
-    replace_break_media_state(&app, state)
-}
-
-#[tauri::command]
 fn hide_main_window(app: tauri::AppHandle) -> Result<(), String> {
     let window = resolve_window_by_label(&app, Some("main".to_string()))?;
     window.hide().map_err(|error| error.to_string())
@@ -1087,9 +1408,7 @@ fn minimize_main_window(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn toggle_main_fullscreen(app: tauri::AppHandle) -> Result<bool, String> {
     let window = resolve_window_by_label(&app, Some("main".to_string()))?;
-    let next_fullscreen = !window
-        .is_fullscreen()
-        .map_err(|error| error.to_string())?;
+    let next_fullscreen = !window.is_fullscreen().map_err(|error| error.to_string())?;
     window
         .set_fullscreen(next_fullscreen)
         .map_err(|error| error.to_string())?;
@@ -1114,9 +1433,7 @@ fn control_window(
             Ok(None)
         }
         "toggle-fullscreen" => {
-            let next_fullscreen = !window
-                .is_fullscreen()
-                .map_err(|error| error.to_string())?;
+            let next_fullscreen = !window.is_fullscreen().map_err(|error| error.to_string())?;
             window
                 .set_fullscreen(next_fullscreen)
                 .map_err(|error| error.to_string())?;
@@ -1254,6 +1571,9 @@ pub fn run() {
         .manage(BreakMediaStateStore {
             current: Mutex::new(BreakMediaState::default()),
         })
+        .manage(BreakWindowLaunchState {
+            launching: Mutex::new(false),
+        })
         .setup(|app| {
             let app_handle = app.handle().clone();
             let initial_config = load_or_init_app_config(&app_handle)?;
@@ -1274,7 +1594,7 @@ pub fn run() {
                                 .unwrap()
                                 .clone();
                             if current_shortcut == shortcut.to_string() {
-                            reset_focus_cycle(app);
+                                reset_focus_cycle(app);
                             }
                         }
                     })
@@ -1283,9 +1603,7 @@ pub fn run() {
                 let plugin_loaded = match app_handle.plugin(shortcut_plugin) {
                     Ok(_) => true,
                     Err(error) => {
-                        eprintln!(
-                            "全局热键插件初始化失败，运行时热键能力不可用: {error}"
-                        );
+                        eprintln!("全局热键插件初始化失败，运行时热键能力不可用: {error}");
                         false
                     }
                 };
@@ -1415,7 +1733,12 @@ pub fn run() {
                         }
                     }
                     "start_break" => {
-                        start_break_now(app);
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(error) = start_break_now(&app) {
+                                eprintln!("立即开始休息失败：{error}");
+                            }
+                        });
                     }
                     "skip_break" => {
                         finalize_break_flow(app);
@@ -1450,6 +1773,10 @@ pub fn run() {
             let handle = app.handle().clone();
             let menu_handle = menu.clone();
             tauri::async_runtime::spawn(async move {
+                let mut last_menu_language = String::new();
+                let mut last_can_manage_break = false;
+                let mut last_remaining_postpones = u8::MAX;
+
                 loop {
                     tokio::time::sleep(Duration::from_secs(1)).await;
 
@@ -1457,14 +1784,23 @@ pub fn run() {
                     let mut time = state.time_remaining.lock().unwrap();
                     let paused = state.is_paused.lock().unwrap();
                     let work_duration = *state.work_duration.lock().unwrap();
-                    let config = handle.state::<AppConfigState>().current.lock().unwrap().clone();
-                    let break_window_showing = is_break_window_showing(&handle);
+                    let config = handle
+                        .state::<AppConfigState>()
+                        .current
+                        .lock()
+                        .unwrap()
+                        .clone();
+                    let break_window_showing =
+                        is_break_window_showing(&handle) || is_break_window_launching(&handle);
                     let break_flow = get_break_flow_session(&handle);
                     let remaining_postpones =
                         MAX_POSTPONES_PER_FLOW.saturating_sub(break_flow.postpone_count);
                     let can_manage_current_break = break_flow.active;
                     let can_postpone_current_break =
                         can_manage_current_break && remaining_postpones > 0;
+                    let menu_state_changed = last_menu_language != config.language
+                        || last_can_manage_break != can_manage_current_break
+                        || last_remaining_postpones != remaining_postpones;
 
                     let mins = *time / 60;
                     let secs = *time % 60;
@@ -1494,25 +1830,36 @@ pub fn run() {
                         };
 
                         set_menu_text("timer_info", tray_timer_label(&config, mins, secs));
-                        set_menu_text("show", tray_show_label(&config).to_string());
-                        set_menu_text("start_break", tray_start_break_label(&config).to_string());
-                        set_menu_text("skip_break", tray_skip_break_label(&config).to_string());
-                        set_menu_text("postpone_3", tray_postpone_option_label(&config, 3));
-                        set_menu_text("postpone_5", tray_postpone_option_label(&config, 5));
-                        set_menu_text("postpone_10", tray_postpone_option_label(&config, 10));
-                        set_menu_text("quit", tray_quit_label(&config).to_string());
-                        set_menu_enabled("skip_break", can_manage_current_break);
-                        set_menu_enabled("postpone_3", can_postpone_current_break);
-                        set_menu_enabled("postpone_5", can_postpone_current_break);
-                        set_menu_enabled("postpone_10", can_postpone_current_break);
-                        update_postpone_menu(
-                            tray_postpone_menu_label(
-                                &config,
-                                can_manage_current_break,
-                                remaining_postpones,
-                            ),
-                            can_postpone_current_break,
-                        );
+                        if menu_state_changed {
+                            set_menu_text("show", tray_show_label(&config).to_string());
+                            set_menu_text(
+                                "start_break",
+                                tray_start_break_label(&config).to_string(),
+                            );
+                            set_menu_text("skip_break", tray_skip_break_label(&config).to_string());
+                            set_menu_text("postpone_3", tray_postpone_option_label(&config, 3));
+                            set_menu_text("postpone_5", tray_postpone_option_label(&config, 5));
+                            set_menu_text("postpone_10", tray_postpone_option_label(&config, 10));
+                            set_menu_text("quit", tray_quit_label(&config).to_string());
+                            set_menu_enabled("skip_break", can_manage_current_break);
+                            set_menu_enabled("postpone_3", can_postpone_current_break);
+                            set_menu_enabled("postpone_5", can_postpone_current_break);
+                            set_menu_enabled("postpone_10", can_postpone_current_break);
+                            update_postpone_menu(
+                                tray_postpone_menu_label(
+                                    &config,
+                                    can_manage_current_break,
+                                    remaining_postpones,
+                                ),
+                                can_postpone_current_break,
+                            );
+                        }
+                    }
+
+                    if menu_state_changed {
+                        last_menu_language = config.language.clone();
+                        last_can_manage_break = can_manage_current_break;
+                        last_remaining_postpones = remaining_postpones;
                     }
 
                     if !*paused && *time > 0 {
@@ -1527,12 +1874,19 @@ pub fn run() {
                         } else {
                             *time -= 1;
                         }
-                        let _ = handle.emit("timer-tick", *time);
+                        emit_dashboard_timer_tick(&handle, *time);
                     } else if *time == 0 && !*paused {
-                        *time = work_duration;
-                        drop(paused);
-                        drop(time);
-                        begin_break_session(&handle, config.clone());
+                        if dnd_should_defer_break(config.dnd_enabled, is_system_presenting()) {
+                            *time = DND_RECHECK_SECONDS;
+                            emit_dashboard_timer_tick(&handle, *time);
+                        } else {
+                            *time = work_duration;
+                            drop(paused);
+                            drop(time);
+                            if let Err(error) = begin_break_session(&handle, config.clone()) {
+                                eprintln!("自动开始休息失败：{error}");
+                            }
+                        }
                     }
                 }
             });
@@ -1543,14 +1897,14 @@ pub fn run() {
             get_time_remaining,
             get_app_config,
             update_app_config,
-            get_video_queue_preview,
+            get_video_library_snapshot,
             set_next_video_path,
             get_autostart_enabled,
             get_runtime_info,
             check_for_updates,
             install_update,
             get_break_media_state,
-            update_break_media_state,
+            apply_break_media_intent_command,
             hide_main_window,
             minimize_main_window,
             toggle_main_fullscreen,
@@ -1566,4 +1920,172 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_break_without_playable_video_falls_back_to_fixed_duration() {
+        let mut config = AppConfig::default();
+        config.break_strategy = "video".to_string();
+        config.break_minutes = 7;
+
+        let state = build_break_media_state(&config, String::new(), 42);
+
+        assert_eq!(state.break_strategy, "fixed");
+        assert_eq!(state.break_duration_seconds, 7.0 * 60.0);
+        assert_eq!(state.session_started_at_ms, 42);
+    }
+
+    #[test]
+    fn media_intent_from_previous_session_is_ignored() {
+        let mut state = BreakMediaState {
+            paused: false,
+            revision: 3,
+            session_started_at_ms: 100,
+            ..BreakMediaState::default()
+        };
+        let request = BreakMediaIntentRequest {
+            session_started_at_ms: 99,
+            action: BreakMediaAction::TogglePaused { current_time: 12.0 },
+        };
+
+        let changed = apply_break_media_intent(&mut state, request, 200);
+
+        assert!(!changed);
+        assert!(!state.paused);
+        assert_eq!(state.revision, 3);
+    }
+
+    #[test]
+    fn media_load_failure_switches_the_active_break_to_fixed_duration() {
+        let mut state = BreakMediaState {
+            video_path: "D:\\videos\\broken.mp4".to_string(),
+            break_strategy: "video".to_string(),
+            revision: 1,
+            session_started_at_ms: 100,
+            ..BreakMediaState::default()
+        };
+        let request = BreakMediaIntentRequest {
+            session_started_at_ms: 100,
+            action: BreakMediaAction::ReportLoadFailure {
+                fallback_duration_seconds: 300.0,
+            },
+        };
+
+        let changed = apply_break_media_intent(&mut state, request, 200);
+
+        assert!(changed);
+        assert!(state.video_path.is_empty());
+        assert_eq!(state.break_strategy, "fixed");
+        assert_eq!(state.break_duration_seconds, 300.0);
+        assert_eq!(state.revision, 2);
+    }
+
+    #[test]
+    fn playback_progress_never_moves_the_authoritative_time_backwards() {
+        let mut state = BreakMediaState {
+            current_time: 10.0,
+            revision: 2,
+            session_started_at_ms: 100,
+            ..BreakMediaState::default()
+        };
+        let request = BreakMediaIntentRequest {
+            session_started_at_ms: 100,
+            action: BreakMediaAction::ReportProgress { current_time: 8.0 },
+        };
+
+        let changed = apply_break_media_intent(&mut state, request, 200);
+
+        assert!(!changed);
+        assert_eq!(state.current_time, 10.0);
+        assert_eq!(state.revision, 2);
+    }
+
+    #[test]
+    fn dnd_defers_breaks_only_when_the_feature_is_enabled_and_system_is_busy() {
+        assert!(dnd_should_defer_break(true, true));
+        assert!(!dnd_should_defer_break(false, true));
+        assert!(!dnd_should_defer_break(true, false));
+    }
+
+    #[test]
+    fn only_one_break_window_launch_can_run_at_a_time() {
+        let state = BreakWindowLaunchState {
+            launching: Mutex::new(false),
+        };
+
+        assert!(begin_break_window_launch(&state));
+        assert!(!begin_break_window_launch(&state));
+        finish_break_window_launch(&state);
+        assert!(begin_break_window_launch(&state));
+    }
+
+    #[test]
+    fn config_changes_only_schedule_the_required_runtime_side_effects() {
+        let previous = AppConfig::default();
+        let mut unrelated = previous.clone();
+        unrelated.strict_mode = !previous.strict_mode;
+
+        assert_eq!(
+            classify_app_config_changes(&previous, &unrelated, false),
+            AppConfigChanges::default()
+        );
+
+        let mut video_changed = previous.clone();
+        video_changed.video_source = "D:\\videos".to_string();
+        assert_eq!(
+            classify_app_config_changes(&previous, &video_changed, false),
+            AppConfigChanges {
+                video_queue: true,
+                ..AppConfigChanges::default()
+            }
+        );
+
+        let mut cursor_changed = previous.clone();
+        cursor_changed.next_video_path = "D:\\videos\\next.mp4".to_string();
+        assert_eq!(
+            classify_app_config_changes(&previous, &cursor_changed, false),
+            AppConfigChanges::default()
+        );
+
+        let mut system_changed = previous.clone();
+        system_changed.autostart_enabled = !previous.autostart_enabled;
+        system_changed.reset_cycle_shortcut = "Control+Shift+KeyQ".to_string();
+        system_changed.work_minutes += 5;
+        assert_eq!(
+            classify_app_config_changes(&previous, &system_changed, false),
+            AppConfigChanges {
+                autostart: true,
+                shortcut: true,
+                timer: true,
+                video_queue: false,
+            }
+        );
+    }
+
+    #[test]
+    fn playable_video_resolution_uses_the_configured_order_without_rescanning() {
+        let mut config = AppConfig::default();
+        config.disabled_videos = vec!["D:\\videos\\b.mp4".to_string()];
+        config.custom_video_order = vec![
+            "D:\\videos\\c.mp4".to_string(),
+            "D:\\videos\\a.mp4".to_string(),
+        ];
+        let videos = vec![
+            "D:\\videos\\a.mp4".to_string(),
+            "D:\\videos\\b.mp4".to_string(),
+            "D:\\videos\\c.mp4".to_string(),
+        ];
+
+        assert_eq!(
+            resolve_playable_videos_from(&config, &videos),
+            vec![
+                "D:\\videos\\c.mp4".to_string(),
+                "D:\\videos\\a.mp4".to_string(),
+            ]
+        );
+    }
 }
