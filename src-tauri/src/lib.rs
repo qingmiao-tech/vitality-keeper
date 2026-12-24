@@ -1,3 +1,6 @@
+mod reminders;
+
+use reminders::{Clock, FocusTimer, QuietHours, Reminders, Tick, TimerStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -11,6 +14,7 @@ use tauri_plugin_updater::UpdaterExt;
 
 const APP_CONFIG_STORE_PATH: &str = "settings.json";
 const APP_CONFIG_KEY: &str = "app-config";
+const REMINDERS_KEY: &str = "reminders";
 const DEFAULT_WORK_MINUTES: u64 = 45;
 const DEFAULT_BREAK_MINUTES: u64 = 5;
 const DEFAULT_POSTPONE_SECONDS: u64 = 5 * 60;
@@ -233,13 +237,48 @@ fn break_window_title(config: &AppConfig) -> &'static str {
     }
 }
 
-fn tray_timer_label(config: &AppConfig, mins: u64, secs: u64) -> String {
+fn tray_timer_label(config: &AppConfig, status: TimerStatus) -> String {
+    if status.away_seconds > 0 {
+        let minutes = status.away_seconds.div_ceil(60);
+        return match config.language.as_str() {
+            "en-US" => format!("Away · {minutes} min left"),
+            ARABIC_LANGUAGE => format!("خارج المكتب · المتبقي {minutes} د"),
+            _ => format!("外出中 · 剩余 {minutes} 分钟"),
+        };
+    }
+    if status.quiet_active {
+        let end = status.quiet_end();
+        return match config.language.as_str() {
+            "en-US" => format!("Quiet hours until {end}"),
+            ARABIC_LANGUAGE => format!("عدم الإزعاج حتى {end}"),
+            _ => format!("免打扰至 {end}"),
+        };
+    }
+    let mins = status.remaining / 60;
+    let secs = status.remaining % 60;
     if is_english(config) {
         format!("⏱ Next break: {:02}:{:02}", mins, secs)
     } else if is_arabic(config) {
         format!("⏱ الاستراحة التالية خلال: {:02}:{:02}", mins, secs)
     } else {
         format!("⏱ 距离休息: {:02}:{:02}", mins, secs)
+    }
+}
+
+fn tray_away_label(config: &AppConfig, hours: Option<u8>) -> String {
+    match (config.language.as_str(), hours) {
+        ("en-US", None) => "Away".into(),
+        ("en-US", Some(0)) => "End Away Mode".into(),
+        ("en-US", Some(1)) => "1 hour".into(),
+        ("en-US", Some(n)) => format!("{n} hours"),
+        (ARABIC_LANGUAGE, None) => "خارج المكتب".into(),
+        (ARABIC_LANGUAGE, Some(0)) => "إنهاء وضع المغادرة".into(),
+        (ARABIC_LANGUAGE, Some(1)) => "ساعة واحدة".into(),
+        (ARABIC_LANGUAGE, Some(2)) => "ساعتان".into(),
+        (ARABIC_LANGUAGE, Some(n)) => format!("{n} ساعات"),
+        (_, None) => "临时外出".into(),
+        (_, Some(0)) => "结束外出".into(),
+        (_, Some(n)) => format!("{n} 小时"),
     }
 }
 
@@ -348,12 +387,7 @@ fn tray_quit_label(config: &AppConfig) -> &'static str {
     }
 }
 
-struct TimerState {
-    time_remaining: Mutex<u64>,
-    is_paused: Mutex<bool>,
-    work_duration: Mutex<u64>,
-    break_duration: Mutex<u64>,
-}
+struct TimerState(Mutex<FocusTimer>);
 
 struct AppConfigState {
     current: Mutex<AppConfig>,
@@ -384,14 +418,14 @@ fn classify_app_config_changes(
     }
 }
 
-fn emit_dashboard_timer_tick(app: &tauri::AppHandle, seconds: u64) {
+fn emit_dashboard_timer_tick(app: &tauri::AppHandle, status: TimerStatus) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
     let visible = window.is_visible().unwrap_or(false);
     let minimized = window.is_minimized().unwrap_or(false);
     if visible && !minimized {
-        let _ = window.emit("timer-tick", seconds);
+        let _ = window.emit("timer-tick", status);
     }
 }
 
@@ -711,6 +745,7 @@ fn clear_break_media_state(app: &tauri::AppHandle) {
 fn show_break_windows(
     app: &tauri::AppHandle,
     expected_session_started_at_ms: u64,
+    automatic: bool,
 ) -> Result<usize, String> {
     let config = app
         .state::<AppConfigState>()
@@ -774,6 +809,12 @@ fn show_break_windows(
             continue;
         }
 
+        // Creating the first WebView may take us across a quiet-hours boundary.
+        if automatic && shown_window_count == 0 && timer_status(app).paused() {
+            let _ = window.close();
+            return Ok(0);
+        }
+
         if let Err(error) = window.show() {
             eprintln!("显示休息窗口 {label} 失败：{error}");
             continue;
@@ -795,19 +836,42 @@ fn show_break_windows(
     }
 }
 
-fn begin_break_session(app: &tauri::AppHandle, config: AppConfig) -> Result<(), String> {
+fn begin_break_session(
+    app: &tauri::AppHandle,
+    config: AppConfig,
+    automatic: bool,
+) -> Result<(), String> {
     let launch_state = app.state::<BreakWindowLaunchState>();
     if !begin_break_window_launch(&launch_state) {
         return Ok(());
     }
 
     let result = (|| {
-        ensure_break_flow_active(app);
-        let mut next_config = config;
+        let mut next_config = config.clone();
         let break_media_state = create_break_media_state(&mut next_config);
-        replace_runtime_config(app, next_config, false)?;
+        if automatic && (timer_status(app).paused() || is_break_window_showing(app)) {
+            return Ok(());
+        }
+        ensure_break_flow_active(app);
         let break_media_state = replace_break_media_state(app, break_media_state)?;
-        show_break_windows(app, break_media_state.session_started_at_ms)?;
+        if show_break_windows(app, break_media_state.session_started_at_ms, automatic)? == 0 {
+            clear_break_media_state(app);
+            return Ok(());
+        }
+        if config.next_video_path != next_config.next_video_path {
+            let mut current = app
+                .state::<AppConfigState>()
+                .current
+                .lock()
+                .unwrap()
+                .clone();
+            if current.next_video_path == config.next_video_path
+                && !classify_app_config_changes(&config, &current, false).video_queue
+            {
+                current.next_video_path = next_config.next_video_path;
+                replace_runtime_config(app, current, false)?;
+            }
+        }
         app.emit("break-media-state-changed", break_media_state)
             .map_err(|error| error.to_string())?;
         Ok(())
@@ -832,7 +896,7 @@ fn start_break_now(app: &tauri::AppHandle) -> Result<(), String> {
         if media_state.session_started_at_ms == 0 {
             close_break_windows(app);
         } else {
-            show_break_windows(app, media_state.session_started_at_ms)?;
+            show_break_windows(app, media_state.session_started_at_ms, false)?;
             let _ = app.emit("break-media-state-changed", media_state);
             return Ok(());
         }
@@ -844,12 +908,8 @@ fn start_break_now(app: &tauri::AppHandle) -> Result<(), String> {
         .lock()
         .unwrap()
         .clone();
-    begin_break_session(app, config)?;
-    let state = app.state::<TimerState>();
-    let work_duration = *state.work_duration.lock().unwrap();
-    *state.time_remaining.lock().unwrap() = work_duration;
-    *state.is_paused.lock().unwrap() = false;
-    emit_dashboard_timer_tick(app, work_duration);
+    begin_break_session(app, config, false)?;
+    reset_work_timer(app);
     Ok(())
 }
 
@@ -858,23 +918,25 @@ async fn start_break_now_command(app: tauri::AppHandle) -> Result<(), String> {
     start_break_now(&app)
 }
 
-fn finalize_break_flow(app: &tauri::AppHandle) {
+fn reset_work_timer(app: &tauri::AppHandle) {
     let state = app.state::<TimerState>();
-    let work_duration = *state.work_duration.lock().unwrap();
-    *state.time_remaining.lock().unwrap() = work_duration;
-    *state.is_paused.lock().unwrap() = false;
+    let mut timer = state.0.lock().unwrap();
+    timer.remaining = timer.work_duration;
+    let status = timer.status(Clock::now());
+    drop(timer);
+    emit_dashboard_timer_tick(app, status);
+}
 
+fn finalize_break_flow(app: &tauri::AppHandle) {
+    reset_work_timer(app);
     clear_break_media_state(app);
     reset_break_flow_state(app);
     close_break_windows(app);
-    emit_dashboard_timer_tick(app, work_duration);
 }
 
 fn reset_focus_cycle(app: &tauri::AppHandle) {
     finalize_break_flow(app);
-    let state = app.state::<TimerState>();
-    let work_duration = *state.work_duration.lock().unwrap();
-    let _ = app.emit("focus-cycle-reset", work_duration);
+    let _ = app.emit("focus-cycle-reset", timer_status(app).remaining);
 }
 
 fn postpone_current_break(app: &tauri::AppHandle, delay_seconds: u64) -> Result<(), String> {
@@ -899,7 +961,7 @@ fn postpone_current_break(app: &tauri::AppHandle, delay_seconds: u64) -> Result<
     drop(session);
 
     let timer_state = app.state::<TimerState>();
-    *timer_state.time_remaining.lock().unwrap() = delay_seconds;
+    timer_state.0.lock().unwrap().remaining = delay_seconds;
 
     clear_break_media_state(app);
     close_break_windows(app);
@@ -909,15 +971,10 @@ fn postpone_current_break(app: &tauri::AppHandle, delay_seconds: u64) -> Result<
 
 fn sync_timer_state(app: &tauri::AppHandle, config: &AppConfig, reset_to_work_duration: bool) {
     let timer_state = app.state::<TimerState>();
-    let work_duration = config.work_minutes * 60;
-    let break_duration = config.break_minutes * 60;
-
-    *timer_state.work_duration.lock().unwrap() = work_duration;
-    *timer_state.break_duration.lock().unwrap() = break_duration;
-
-    let mut time_remaining = timer_state.time_remaining.lock().unwrap();
-    if reset_to_work_duration || *time_remaining > work_duration {
-        *time_remaining = work_duration;
+    let mut timer = timer_state.0.lock().unwrap();
+    timer.work_duration = config.work_minutes * 60;
+    if reset_to_work_duration || timer.remaining > timer.work_duration {
+        timer.remaining = timer.work_duration;
     }
 }
 
@@ -1211,9 +1268,57 @@ fn apply_break_media_intent_command(
     Ok(snapshot)
 }
 
+fn timer_status(app: &tauri::AppHandle) -> TimerStatus {
+    app.state::<TimerState>()
+        .0
+        .lock()
+        .unwrap()
+        .status(Clock::now())
+}
+
 #[tauri::command]
-fn get_time_remaining(state: tauri::State<TimerState>) -> u64 {
-    *state.time_remaining.lock().unwrap()
+fn get_timer_status(app: tauri::AppHandle) -> TimerStatus {
+    timer_status(&app)
+}
+
+fn change_reminders(
+    app: &tauri::AppHandle,
+    change: impl FnOnce(&mut Reminders, Clock) -> Result<(), String>,
+) -> Result<TimerStatus, String> {
+    let store = app
+        .store(APP_CONFIG_STORE_PATH)
+        .map_err(|e| e.to_string())?;
+    let state = app.state::<TimerState>();
+    let mut timer = state.0.lock().unwrap();
+    let now = Clock::now();
+    let mut next = timer.reminders;
+    change(&mut next, now)?;
+    store.set(REMINDERS_KEY, serde_json::json!(next));
+    if let Err(error) = store.save() {
+        store.set(REMINDERS_KEY, serde_json::json!(timer.reminders));
+        return Err(error.to_string());
+    }
+    timer.apply_reminders(next, now);
+    let status = timer.status(now);
+    drop(timer);
+    emit_dashboard_timer_tick(app, status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn set_away(app: tauri::AppHandle, hours: u8) -> Result<TimerStatus, String> {
+    change_reminders(&app, |settings, now| settings.set_away(hours, now))
+}
+
+#[tauri::command]
+fn set_quiet_hours(app: tauri::AppHandle, quiet_hours: QuietHours) -> Result<TimerStatus, String> {
+    if !quiet_hours.valid() {
+        return Err("Invalid quiet hours".into());
+    }
+    change_reminders(&app, |settings, _| {
+        settings.quiet_hours = quiet_hours;
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -1552,12 +1657,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
-        .manage(TimerState {
-            time_remaining: Mutex::new(DEFAULT_WORK_MINUTES * 60),
-            is_paused: Mutex::new(false),
-            work_duration: Mutex::new(DEFAULT_WORK_MINUTES * 60),
-            break_duration: Mutex::new(DEFAULT_BREAK_MINUTES * 60),
-        })
         .manage(AppConfigState {
             current: Mutex::new(AppConfig::default()),
         })
@@ -1577,6 +1676,18 @@ pub fn run() {
         .setup(|app| {
             let app_handle = app.handle().clone();
             let initial_config = load_or_init_app_config(&app_handle)?;
+            let reminders = app_handle
+                .store(APP_CONFIG_STORE_PATH)?
+                .get(REMINDERS_KEY)
+                .and_then(|value| serde_json::from_value::<Reminders>(value).ok())
+                .filter(|settings| settings.quiet_hours.valid())
+                .unwrap_or_default();
+            app.manage(TimerState(Mutex::new(FocusTimer::new(
+                initial_config.work_minutes,
+                reminders,
+                Clock::now(),
+            ))));
+            let initial_status = timer_status(&app_handle);
 
             if let Some(main_window) = app_handle.get_webview_window("main") {
                 apply_app_icon_to_window(&app_handle, &main_window);
@@ -1629,7 +1740,6 @@ pub fn run() {
                 let config_state = app_handle.state::<AppConfigState>();
                 *config_state.current.lock().unwrap() = initial_config.clone();
             }
-            sync_timer_state(&app_handle, &initial_config, true);
             let _ = sync_autostart_state(&app_handle, initial_config.autostart_enabled);
 
             use tauri::menu::PredefinedMenuItem;
@@ -1651,7 +1761,7 @@ pub fn run() {
             let timer_i = MenuItem::with_id(
                 app,
                 "timer_info",
-                tray_timer_label(&initial_config, initial_config.work_minutes, 0),
+                tray_timer_label(&initial_config, initial_status),
                 false,
                 None::<&str>,
             )?;
@@ -1698,6 +1808,21 @@ pub fn run() {
             .items(&[&postpone_3_i, &postpone_5_i, &postpone_10_i])
             .enabled(true)
             .build()?;
+            let mut away_menu =
+                SubmenuBuilder::with_id(app, "away_menu", tray_away_label(&initial_config, None));
+            let mut away_items = Vec::new();
+            for hours in [1, 2, 3, 4, 8, 0] {
+                let item = MenuItem::with_id(
+                    app,
+                    format!("away_{hours}"),
+                    tray_away_label(&initial_config, Some(hours)),
+                    hours != 0 || initial_status.away_seconds > 0,
+                    None::<&str>,
+                )?;
+                away_menu = away_menu.item(&item);
+                away_items.push((hours, item));
+            }
+            let away_menu = away_menu.build()?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let sep3 = PredefinedMenuItem::separator(app)?;
@@ -1710,6 +1835,7 @@ pub fn run() {
                     &show_i,
                     &sep2,
                     &start_break_i,
+                    &away_menu,
                     &skip_break_i,
                     &postpone_menu,
                     &sep3,
@@ -1742,6 +1868,13 @@ pub fn run() {
                     }
                     "skip_break" => {
                         finalize_break_flow(app);
+                    }
+                    id if id.starts_with("away_") => {
+                        if let Ok(hours) = id[5..].parse() {
+                            if let Err(error) = set_away(app.clone(), hours) {
+                                eprintln!("更新外出时间失败：{error}");
+                            }
+                        }
                     }
                     "postpone_3" => {
                         let _ = postpone_current_break(app, 3 * 60);
@@ -1776,14 +1909,12 @@ pub fn run() {
                 let mut last_menu_language = String::new();
                 let mut last_can_manage_break = false;
                 let mut last_remaining_postpones = u8::MAX;
+                let mut last_away = false;
+                let mut last_timer_label = String::new();
 
                 loop {
                     tokio::time::sleep(Duration::from_secs(1)).await;
 
-                    let state = handle.state::<TimerState>();
-                    let mut time = state.time_remaining.lock().unwrap();
-                    let paused = state.is_paused.lock().unwrap();
-                    let work_duration = *state.work_duration.lock().unwrap();
                     let config = handle
                         .state::<AppConfigState>()
                         .current
@@ -1792,18 +1923,42 @@ pub fn run() {
                         .clone();
                     let break_window_showing =
                         is_break_window_showing(&handle) || is_break_window_launching(&handle);
+                    let idle = !break_window_showing
+                        && config.natural_breaks_enabled
+                        && get_idle_time() > 600;
+                    let (tick, status) = {
+                        let state = handle.state::<TimerState>();
+                        let mut timer = state.0.lock().unwrap();
+                        let now = Clock::now();
+                        let tick = timer.tick(now, break_window_showing, idle, || {
+                            dnd_should_defer_break(config.dnd_enabled, is_system_presenting())
+                        });
+                        (tick, timer.status(now))
+                    };
+                    match tick {
+                        Tick::StartBreak => {
+                            if let Err(error) = begin_break_session(&handle, config.clone(), true) {
+                                eprintln!("自动开始休息失败：{error}");
+                            }
+                        }
+                        Tick::Reset => reset_break_flow_state(&handle),
+                        Tick::Wait => {}
+                    }
+                    emit_dashboard_timer_tick(&handle, status);
                     let break_flow = get_break_flow_session(&handle);
                     let remaining_postpones =
                         MAX_POSTPONES_PER_FLOW.saturating_sub(break_flow.postpone_count);
-                    let can_manage_current_break = break_flow.active;
+                    let can_manage_current_break =
+                        break_flow.active && (!status.paused() || break_window_showing);
+                    let away = status.away_seconds > 0;
                     let can_postpone_current_break =
                         can_manage_current_break && remaining_postpones > 0;
                     let menu_state_changed = last_menu_language != config.language
+                        || last_away != away
                         || last_can_manage_break != can_manage_current_break
                         || last_remaining_postpones != remaining_postpones;
 
-                    let mins = *time / 60;
-                    let secs = *time % 60;
+                    let timer_label = tray_timer_label(&config, status);
                     {
                         use tauri::menu::MenuItemKind;
                         let set_menu_text = |id: &str, text: String| {
@@ -1829,8 +1984,18 @@ pub fn run() {
                             }
                         };
 
-                        set_menu_text("timer_info", tray_timer_label(&config, mins, secs));
+                        if timer_label != last_timer_label {
+                            let _ = timer_i.set_text(&timer_label);
+                            last_timer_label = timer_label;
+                        }
                         if menu_state_changed {
+                            let _ = away_menu.set_text(tray_away_label(&config, None));
+                            for (hours, item) in &away_items {
+                                let _ = item.set_text(tray_away_label(&config, Some(*hours)));
+                                if *hours == 0 {
+                                    let _ = item.set_enabled(away);
+                                }
+                            }
                             set_menu_text("show", tray_show_label(&config).to_string());
                             set_menu_text(
                                 "start_break",
@@ -1857,36 +2022,10 @@ pub fn run() {
                     }
 
                     if menu_state_changed {
+                        last_away = away;
                         last_menu_language = config.language.clone();
                         last_can_manage_break = can_manage_current_break;
                         last_remaining_postpones = remaining_postpones;
-                    }
-
-                    if !*paused && *time > 0 {
-                        if !break_window_showing
-                            && config.natural_breaks_enabled
-                            && get_idle_time() > 600
-                        {
-                            *time = work_duration;
-                            reset_break_flow_state(&handle);
-                            clear_break_media_state(&handle);
-                            close_break_windows(&handle);
-                        } else {
-                            *time -= 1;
-                        }
-                        emit_dashboard_timer_tick(&handle, *time);
-                    } else if *time == 0 && !*paused {
-                        if dnd_should_defer_break(config.dnd_enabled, is_system_presenting()) {
-                            *time = DND_RECHECK_SECONDS;
-                            emit_dashboard_timer_tick(&handle, *time);
-                        } else {
-                            *time = work_duration;
-                            drop(paused);
-                            drop(time);
-                            if let Err(error) = begin_break_session(&handle, config.clone()) {
-                                eprintln!("自动开始休息失败：{error}");
-                            }
-                        }
                     }
                 }
             });
@@ -1894,7 +2033,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_time_remaining,
+            get_timer_status,
+            set_away,
+            set_quiet_hours,
             get_app_config,
             update_app_config,
             get_video_library_snapshot,

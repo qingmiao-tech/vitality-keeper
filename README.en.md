@@ -16,6 +16,8 @@ Many break reminders are easy to dismiss. Vitality Keeper is designed to be calm
 - Fullscreen fit modes: fill the screen or preserve the full video frame with letterboxing.
 - System tray controls: open the dashboard, start a break, skip the current break, or postpone it.
 - Postpone limit: each break flow can be postponed at most three times.
+- Away mode: pause automatic breaks for 1 to 24 hours from Home or choose a preset in the tray. End it early at any time. The deadline survives an app restart.
+- Daily quiet hours: set a local time range in Schedule, such as 18:30 to 08:30 the next day. A fresh focus interval starts when both pauses end. Missed breaks do not pop up later, and manual breaks are always available.
 - Launch at startup: keep the app running automatically after system boot.
 - Bilingual UI: Simplified Chinese by default, with English available.
 

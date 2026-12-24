@@ -434,18 +434,153 @@ body {
 
 .hero-actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   margin-top: 18px;
 }
 
-.hero-actions .action-button {
+.hero-actions .action-button:not([hidden]),
+.away-picker:not([hidden]) {
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
 
-.hero-actions .action-button svg {
+.hero-actions svg {
   width: 16px;
   height: 16px;
+}
+
+.away-picker {
+  position: relative;
+}
+
+.away-picker svg {
+  position: absolute;
+  pointer-events: none;
+  color: var(--text-secondary);
+}
+
+.away-picker svg:first-child {
+  inset-inline-start: 14px;
+}
+
+.away-picker svg:last-child {
+  inset-inline-end: 12px;
+}
+
+.away-picker select,
+.quiet-times input {
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  border: 1px solid var(--border-light);
+  border-radius: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-theme="dao"] .away-picker select,
+[data-theme="dao"] .quiet-times input {
+  color-scheme: dark;
+}
+
+.away-picker select {
+  appearance: none;
+  background: var(--bg-deep);
+  min-height: 42px;
+  padding-inline: 38px 34px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.away-picker option {
+  background: var(--bg-deep);
+  color: var(--text-primary);
+}
+
+.away-picker select:hover,
+.quiet-times input:hover {
+  border-color: var(--border-accent);
+}
+
+.away-picker select:focus-visible,
+.quiet-times input:focus-visible,
+.quiet-heading input:focus-visible + .slider {
+  outline: 2px solid var(--accent-green);
+  outline-offset: 2px;
+}
+
+.quiet-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.quiet-heading h2 {
+  margin: 0;
+}
+
+.quiet-heading svg,
+.glass-card .reminder-error {
+  color: var(--accent-gold);
+}
+
+.quiet-times {
+  display: grid;
+  grid-template-columns: 1fr 24px 1fr;
+  align-items: end;
+  gap: 16px;
+  margin: 20px 0 14px;
+}
+
+.quiet-times label {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.quiet-times input {
+  display: block;
+  margin-top: 8px;
+  width: 100%;
+  height: 46px;
+  padding: 0 14px;
+  font-size: 18px;
+}
+
+.quiet-divider {
+  height: 1px;
+  background: var(--border-light);
+  margin-bottom: 23px;
+}
+
+.quiet-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quiet-footer .action-button {
+  width: auto;
+  min-height: 36px;
+  flex-shrink: 0;
+  border-color: var(--border-accent);
+}
+
+.quiet-card #quiet-summary {
+  font-size: 13px;
+}
+
+.quiet-card #quiet-summary.enabled {
+  color: var(--accent-green);
+}
+
+.glass-card .reminder-error {
+  margin-top: 8px;
+  font-size: 13px;
 }
 
 .hero-logo-shell {
@@ -1580,6 +1715,14 @@ input:checked+.slider:before {
 }
 
 @media (max-width: 900px) {
+  .hero-actions {
+    justify-content: center;
+  }
+
+  .hero-actions .action-button {
+    width: auto;
+  }
+
   .hero-card {
     justify-content: center;
     text-align: center;

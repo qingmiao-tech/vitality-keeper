@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.5 - 2026-12-24
+
+- 外出时可在总览暂停自动休息 1 至 24 小时，或通过托盘快捷选择时长，随时提前结束。重启后保留剩余时间。
+- 在「节律」中设置每日免打扰时段，支持跨午夜。所有暂停结束后重新计满一个专注周期，不补弹错过的休息。
+- Pause automatic breaks for 1 to 24 hours from Home or use a tray preset. Away mode survives a restart and can end early.
+- Schedule daily quiet hours in local time, including overnight. A new focus interval starts once both pauses end. You can still start a break manually.
+
 ## v0.2.4 - 2026-07-12
 
 - Moved break-window creation off the synchronous Tauri command path, preventing the dashboard and tray “start break” actions from deadlocking while WebView windows are created on multiple displays.

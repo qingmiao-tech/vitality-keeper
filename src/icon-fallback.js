@@ -3,6 +3,7 @@
     'cat': '<circle cx="12" cy="12" r="3"/><path d="M7 8 5 4l4 2"/><path d="m17 8 2-4-4 2"/><path d="M7 14c1 4 9 4 10 0"/><path d="M5 12h3"/><path d="M16 12h3"/>',
     'chevron-down': '<path d="m6 9 6 6 6-6"/>',
     'clock': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    'moon': '<path d="M21 13a9 9 0 1 1-10-10A8 8 0 0 0 21 13Z"/>',
     'film': '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14"/><path d="M17 5v14"/><path d="M3 9h4"/><path d="M17 9h4"/><path d="M3 15h4"/><path d="M17 15h4"/>',
     'layout-dashboard': '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
     'maximize': '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M16 3h3a2 2 0 0 1 2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2h-3"/><path d="M8 21H5a2 2 0 0 1-2-2v-3"/>',

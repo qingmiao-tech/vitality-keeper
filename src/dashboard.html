@@ -19,7 +19,7 @@
             <div class="brand">
                 <div class="gold-dot"></div>
                 <span data-i18n="app.name">元气守恒·筑基令</span>
-                    <span class="version-pill" id="app-version-pill">v0.2.4</span>
+                    <span class="version-pill" id="app-version-pill">v0.2.5</span>
             </div>
         </div>
     </header>
@@ -66,7 +66,7 @@
             <!-- Cat Easter Egg -->
             <div class="cat-status">
                 <i data-lucide="cat"></i>
-                <p data-i18n="cat.sleeping">守护中，节律稳定</p>
+                <p id="sidebar-status" data-i18n="cat.sleeping">守护中，节律稳定</p>
             </div>
         </nav>
 
@@ -79,14 +79,26 @@
                 <!-- Hero Greeting Card -->
                 <div class="glass-card hero-card">
                     <div class="hero-text">
-                        <h1 data-i18n="home.heroTitle">开始今天的专注节律。</h1>
-                        <p data-i18n="home.heroSubtitle">用一次完整的筑基休息，把久坐和疲惫挡在节律之外。</p>
+                        <h1 id="hero-title" data-i18n="home.heroTitle">开始今天的专注节律。</h1>
+                        <p id="hero-subtitle" data-i18n="home.heroSubtitle">用一次完整的筑基休息，把久坐和疲惫挡在节律之外。</p>
                         <div class="hero-actions">
                             <button type="button" class="action-button accent" id="btn-start-break-now">
                                 <i data-lucide="play"></i>
                                 <span data-i18n="home.startBreakNow">立即开始休息</span>
                             </button>
+                            <label class="away-picker" id="away-picker">
+                                <i data-lucide="pause"></i>
+                                <select id="away-hours" data-i18n-aria-label="away.choose" disabled>
+                                    <option value="" selected disabled hidden data-i18n="away.title">临时外出</option>
+                                </select>
+                                <i data-lucide="chevron-down"></i>
+                            </label>
+                            <button type="button" class="action-button" id="btn-end-away" hidden>
+                                <i data-lucide="clock"></i>
+                                <span data-i18n="away.end">结束外出</span>
+                            </button>
                         </div>
+                        <p class="reminder-error" id="away-error" role="alert" hidden data-i18n="reminders.error"></p>
                     </div>
                     <div class="hero-logo-shell" aria-hidden="true">
                         <div class="hero-logo-aura"></div>
@@ -97,12 +109,12 @@
                 <!-- Quick Stats -->
                 <div class="stats-grid">
                     <div class="stat-box">
-                        <div class="stat-label" data-i18n="home.nextBreak">距下次筑基休息</div>
-                        <div class="stat-value" id="timer-display">45:00</div>
+                        <div class="stat-label" id="timer-label" data-i18n="home.nextBreak">距下次筑基休息</div>
+                        <div class="stat-value" id="timer-display" dir="ltr">45:00</div>
                     </div>
                     <div class="stat-box">
                         <div class="stat-label" data-i18n="home.currentMode">当前模式</div>
-                        <div class="stat-value" style="color: var(--text-primary)" data-i18n="home.focusMode">专注守恒</div>
+                        <div class="stat-value" id="focus-mode" style="color: var(--text-primary)" data-i18n="home.focusMode">专注守恒</div>
                     </div>
                     <div class="stat-box">
                         <div class="stat-label" data-i18n="home.videoCount">已加载视频</div>
@@ -190,6 +202,32 @@
                             <span style="margin-left:4px; font-size:14px; color:var(--text-secondary);" data-i18n="common.minuteShort">分</span>
                         </div>
                     </div>
+                </div>
+                <div class="glass-card quiet-card">
+                    <div class="quiet-heading">
+                        <h2><i data-lucide="moon"></i> <span data-i18n="quiet.title">每日免打扰</span></h2>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="quiet-enabled" data-i18n-aria-label="quiet.title" disabled>
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                    <p data-i18n="quiet.description">这段时间内不会自动弹出休息页面。结束后，从头开始一轮专注计时。</p>
+                    <div class="quiet-times">
+                        <label>
+                            <span data-i18n="quiet.start">开始时间</span>
+                            <input type="time" id="quiet-start" dir="ltr" required disabled>
+                        </label>
+                        <span class="quiet-divider" aria-hidden="true"></span>
+                        <label>
+                            <span id="quiet-end-label" data-i18n="quiet.end">结束时间</span>
+                            <input type="time" id="quiet-end" dir="ltr" required disabled>
+                        </label>
+                    </div>
+                    <div class="quiet-footer">
+                        <p id="quiet-summary" role="status"></p>
+                        <button type="button" class="action-button" id="quiet-save" hidden data-i18n="quiet.save">保存时段</button>
+                    </div>
+                    <p class="reminder-error" id="quiet-error" role="alert" hidden></p>
                 </div>
             </div>
 
@@ -299,7 +337,7 @@
                                 <h3 data-i18n="system.versionTitle">版本与更新</h3>
                                 <p data-i18n="system.versionDesc">在控制中心查看当前版本，并通过 GitHub Releases 检查和安装更新。</p>
                                 <div class="version-meta-strip">
-                                <span class="version-badge" id="app-version-display">v0.2.4</span>
+                                <span class="version-badge" id="app-version-display">v0.2.5</span>
                                     <span class="source-badge" data-i18n="system.updateSourceGithub">GitHub Releases</span>
                                 </div>
                             </div>
@@ -313,7 +351,7 @@
                                 <div class="update-status-copy">
                                     <div class="update-status-label" data-i18n="system.updateStatusTitle">更新状态</div>
                                     <div class="update-status-text" id="update-status-text" data-i18n="system.updateStatusIdle">尚未检查更新</div>
-                            <div class="update-status-meta" id="update-status-meta">当前版本：v0.2.4</div>
+                            <div class="update-status-meta" id="update-status-meta">当前版本：v0.2.5</div>
                                 </div>
                                 <div class="settings-action-group">
                                     <button type="button" class="action-button accent" id="btn-install-update" hidden
@@ -452,6 +490,7 @@
         const tauriWindowApi = window.__TAURI__.window
 
         let currentConfig = configApi.getCachedConfig()
+        let timerStatus = null
         let playlistSortable = null
         const DEFAULT_RESET_CYCLE_SHORTCUT = configApi.defaults.resetCycleShortcut
         let shortcutCaptureActive = false
@@ -467,7 +506,7 @@
         const videoDurationCache = new Map()
         const tabScrollPositions = new Map()
         let runtimeInfo = {
-            version: '0.2.4',
+            version: '0.2.5',
             dndSupported: true,
             resetCycleShortcutRegistered: false,
             resetCycleShortcut: DEFAULT_RESET_CYCLE_SHORTCUT
@@ -475,7 +514,7 @@
         let updateUiState = {
             phase: 'idle',
             auto: false,
-            currentVersion: '0.2.4',
+            currentVersion: '0.2.5',
             latestVersion: '',
             notes: '',
             publishedAt: '',
@@ -523,6 +562,11 @@
             renderBreakStrategySummary()
             renderShortcutStatus()
             renderUpdatePanel()
+            renderAwayOptions()
+            if (timerStatus) {
+                updateTimerDisplay(timerStatus, true)
+                renderQuietHours()
+            }
 
             return normalizedLanguage
         }
@@ -831,10 +875,145 @@
             return internalLabel || 'main'
         }
 
-        function updateTimerDisplay(totalSeconds) {
-            const mins = Math.floor(totalSeconds / 60).toString().padStart(2, '0')
-            const secs = (totalSeconds % 60).toString().padStart(2, '0')
-            document.getElementById('timer-display').textContent = `${mins}:${secs}`
+        function formatTimePair(value) {
+            return [Math.floor(value / 60), value % 60].map(part => String(part).padStart(2, '0')).join(':')
+        }
+
+        function updateTimerDisplay(status, force = false) {
+            const previous = timerStatus
+            timerStatus = status
+            const { remaining, awaySeconds, quietActive, quietHours } = status
+            const away = awaySeconds > 0
+            const paused = away || quietActive
+            const end = formatTimePair(quietHours.end)
+            const display = document.getElementById('timer-display')
+            display.textContent = away ? formatClockDuration(awaySeconds)
+                : quietActive ? end : formatTimePair(remaining)
+            if (!force && previous && (previous.awaySeconds > 0) === away
+                && previous.quietActive === quietActive && previous.quietHours.end === quietHours.end) return
+            document.getElementById('hero-title').textContent = t(paused ? 'reminders.paused' : 'home.heroTitle')
+            document.getElementById('timer-label').textContent = t(
+                away ? 'away.remaining' : quietActive ? 'quiet.until' : 'home.nextBreak'
+            )
+            document.getElementById('focus-mode').textContent = t(
+                away ? 'away.mode' : quietActive ? 'quiet.mode' : 'home.focusMode'
+            )
+            document.getElementById('sidebar-status').textContent = t(
+                away ? 'away.mode' : quietActive ? 'quiet.mode' : 'cat.sleeping'
+            )
+            document.getElementById('hero-subtitle').textContent = t(
+                away && quietActive ? 'reminders.overlap' : paused ? 'reminders.notice' : 'home.heroSubtitle',
+                { end }
+            )
+            document.getElementById('away-picker').hidden = away
+            document.getElementById('btn-end-away').hidden = !away
+        }
+
+        function renderAwayOptions() {
+            const select = document.getElementById('away-hours')
+            select.options.length = 1
+            for (let n = 1; n <= 24; n++) {
+                let key = 'away.hours'
+                if (currentConfig.language !== 'zh-CN' && n === 1) key = 'away.oneHour'
+                if (currentConfig.language === 'ar' && n === 2) key = 'away.twoHours'
+                if (currentConfig.language === 'ar' && n > 10) key = 'away.manyHours'
+                select.add(new Option(t(key, { n }), String(n)))
+            }
+            select.value = ''
+        }
+
+        function renderQuietHours() {
+            const { enabled, start, end } = timerStatus.quietHours
+            const overnight = start > end
+            document.getElementById('quiet-enabled').checked = enabled
+            document.getElementById('quiet-start').value = formatTimePair(start)
+            document.getElementById('quiet-end').value = formatTimePair(end)
+            document.getElementById('quiet-end-label').textContent = t(overnight ? 'quiet.nextEnd' : 'quiet.end')
+            document.getElementById('quiet-save').hidden = true
+            document.getElementById('quiet-error').hidden = true
+            const summary = document.getElementById('quiet-summary')
+            summary.classList.toggle('enabled', enabled)
+            summary.textContent = enabled ? t(overnight ? 'quiet.overnight' : 'quiet.daily', {
+                start: formatTimePair(start), end: formatTimePair(end)
+            }) : t('quiet.off')
+        }
+
+        function bindReminderControls() {
+            const hours = document.getElementById('away-hours')
+            const endAway = document.getElementById('btn-end-away')
+            const toggle = document.getElementById('quiet-enabled')
+            const start = document.getElementById('quiet-start')
+            const end = document.getElementById('quiet-end')
+            const save = document.getElementById('quiet-save')
+            const error = document.getElementById('quiet-error')
+
+            async function setAway(duration) {
+                const message = document.getElementById('away-error')
+                message.hidden = true
+                hours.disabled = endAway.disabled = true
+                try {
+                    updateTimerDisplay(await invoke('set_away', { hours: duration }))
+                } catch (err) {
+                    message.hidden = false
+                    console.error(err)
+                } finally {
+                    hours.value = ''
+                    hours.disabled = endAway.disabled = false
+                }
+            }
+
+            function previewQuietHours() {
+                const overnight = start.valueAsNumber > end.valueAsNumber
+                document.getElementById('quiet-end-label').textContent = t(overnight ? 'quiet.nextEnd' : 'quiet.end')
+                error.hidden = true
+                save.hidden = false
+            }
+
+            async function saveQuietHours(event) {
+                const enabled = toggle.checked
+                const quietHours = {
+                    enabled,
+                    start: start.valueAsNumber / 60000,
+                    end: end.valueAsNumber / 60000
+                }
+                if (event.target === toggle && !enabled) {
+                    Object.assign(quietHours, timerStatus.quietHours, { enabled })
+                } else if (!start.validity.valid || !end.validity.valid || quietHours.start === quietHours.end) {
+                    toggle.checked = timerStatus.quietHours.enabled
+                    error.textContent = t('quiet.invalid')
+                    error.hidden = false
+                    return
+                }
+                error.hidden = true
+                toggle.disabled = start.disabled = end.disabled = save.disabled = true
+                try {
+                    updateTimerDisplay(await invoke('set_quiet_hours', { quietHours }))
+                    renderQuietHours()
+                } catch (err) {
+                    toggle.checked = timerStatus.quietHours.enabled
+                    error.textContent = t('reminders.error')
+                    error.hidden = false
+                    console.error(err)
+                } finally {
+                    toggle.disabled = start.disabled = end.disabled = save.disabled = false
+                }
+            }
+
+            hours.disabled = false
+            hours.addEventListener('change', () => setAway(Number(hours.value)))
+            endAway.addEventListener('click', () => setAway(0))
+            toggle.disabled = false
+            toggle.addEventListener('change', saveQuietHours)
+            save.addEventListener('click', saveQuietHours)
+            for (const element of [start, end]) {
+                element.disabled = false
+                element.addEventListener('input', previewQuietHours)
+                element.addEventListener('keydown', (event) => {
+                    if (event.key === 'Enter' && !save.hidden) save.click()
+                    if (event.key === 'Escape') renderQuietHours()
+                })
+            }
+            renderQuietHours()
         }
 
         function normalizeShortcutToken(token) {
@@ -1578,7 +1757,7 @@
             bindReliableAction(installButton, installUpdate)
             bindReliableAction(resetCycleButton, async () => {
                 await invoke('reset_break_cycle')
-                updateTimerDisplay(await invoke('get_time_remaining'))
+                updateTimerDisplay(await invoke('get_timer_status'))
             })
             bindReliableAction(startBreakButton, startBreakNow)
 
@@ -1813,7 +1992,8 @@
             bindUpdateControls()
             applyTheme(currentConfig.theme)
             await loadRuntimeInfo()
-            updateTimerDisplay(await invoke('get_time_remaining'))
+            updateTimerDisplay(await invoke('get_timer_status'))
+            bindReminderControls()
             const videoCount = currentConfig.videoSource
                 ? await invoke('get_video_count', { sourcePath: currentConfig.videoSource })
                 : 0
