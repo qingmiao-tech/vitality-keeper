@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.6 - 2026-12-25
+
+- 总览的「临时外出」改用圆角面板，1 至 24 小时按 6 列、4 行排列，深浅主题下都无需滚动即可选择。
+- 支持用方向键移动、回车或空格确认，按 Esc 或点击面板外部即可取消。切换到阿拉伯语时，左右方向键会跟随界面方向。
+- Choose any duration from 1 to 24 hours in a compact grid on Home. The panel follows the light or dark theme.
+- Navigate with the arrow keys, confirm with Enter or Space, and dismiss with Escape or a click outside. Horizontal navigation follows the Arabic layout.
+
 ## v0.2.5 - 2026-12-24
 
 - 外出时可在总览暂停自动休息 1 至 24 小时，或通过托盘快捷选择时长，随时提前结束。重启后保留剩余时间。

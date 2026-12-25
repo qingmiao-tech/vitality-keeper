@@ -19,7 +19,7 @@
             <div class="brand">
                 <div class="gold-dot"></div>
                 <span data-i18n="app.name">元气守恒·筑基令</span>
-                    <span class="version-pill" id="app-version-pill">v0.2.5</span>
+                    <span class="version-pill" id="app-version-pill">v0.2.6</span>
             </div>
         </div>
     </header>
@@ -86,13 +86,22 @@
                                 <i data-lucide="play"></i>
                                 <span data-i18n="home.startBreakNow">立即开始休息</span>
                             </button>
-                            <label class="away-picker" id="away-picker">
-                                <i data-lucide="pause"></i>
-                                <select id="away-hours" data-i18n-aria-label="away.choose" disabled>
-                                    <option value="" selected disabled hidden data-i18n="away.title">临时外出</option>
-                                </select>
-                                <i data-lucide="chevron-down"></i>
-                            </label>
+                            <div class="away-picker" id="away-picker">
+                                <button type="button" class="action-button away-trigger" id="away-trigger"
+                                    aria-haspopup="menu" aria-expanded="false" aria-controls="away-hours"
+                                    data-i18n-title="away.choose" disabled>
+                                    <i data-lucide="pause"></i>
+                                    <span data-i18n="away.title">临时外出</span>
+                                    <i data-lucide="chevron-down"></i>
+                                </button>
+                                <div class="away-panel" id="away-panel" hidden>
+                                    <div class="away-heading" id="away-heading">
+                                        <i data-lucide="clock"></i>
+                                        <span data-i18n="away.duration">外出时长（小时）</span>
+                                    </div>
+                                    <div class="away-hours" id="away-hours" role="menu" aria-labelledby="away-heading"></div>
+                                </div>
+                            </div>
                             <button type="button" class="action-button" id="btn-end-away" hidden>
                                 <i data-lucide="clock"></i>
                                 <span data-i18n="away.end">结束外出</span>
@@ -337,7 +346,7 @@
                                 <h3 data-i18n="system.versionTitle">版本与更新</h3>
                                 <p data-i18n="system.versionDesc">在控制中心查看当前版本，并通过 GitHub Releases 检查和安装更新。</p>
                                 <div class="version-meta-strip">
-                                <span class="version-badge" id="app-version-display">v0.2.5</span>
+                                <span class="version-badge" id="app-version-display">v0.2.6</span>
                                     <span class="source-badge" data-i18n="system.updateSourceGithub">GitHub Releases</span>
                                 </div>
                             </div>
@@ -351,7 +360,7 @@
                                 <div class="update-status-copy">
                                     <div class="update-status-label" data-i18n="system.updateStatusTitle">更新状态</div>
                                     <div class="update-status-text" id="update-status-text" data-i18n="system.updateStatusIdle">尚未检查更新</div>
-                            <div class="update-status-meta" id="update-status-meta">当前版本：v0.2.5</div>
+                            <div class="update-status-meta" id="update-status-meta">当前版本：v0.2.6</div>
                                 </div>
                                 <div class="settings-action-group">
                                     <button type="button" class="action-button accent" id="btn-install-update" hidden
@@ -506,7 +515,7 @@
         const videoDurationCache = new Map()
         const tabScrollPositions = new Map()
         let runtimeInfo = {
-            version: '0.2.5',
+            version: '0.2.6',
             dndSupported: true,
             resetCycleShortcutRegistered: false,
             resetCycleShortcut: DEFAULT_RESET_CYCLE_SHORTCUT
@@ -514,7 +523,7 @@
         let updateUiState = {
             phase: 'idle',
             auto: false,
-            currentVersion: '0.2.5',
+            currentVersion: '0.2.6',
             latestVersion: '',
             notes: '',
             publishedAt: '',
@@ -905,21 +914,41 @@
                 away && quietActive ? 'reminders.overlap' : paused ? 'reminders.notice' : 'home.heroSubtitle',
                 { end }
             )
+            if (away) setAwayMenuOpen(false)
             document.getElementById('away-picker').hidden = away
             document.getElementById('btn-end-away').hidden = !away
         }
 
         function renderAwayOptions() {
-            const select = document.getElementById('away-hours')
-            select.options.length = 1
+            const hours = document.getElementById('away-hours')
+            hours.replaceChildren()
             for (let n = 1; n <= 24; n++) {
                 let key = 'away.hours'
                 if (currentConfig.language !== 'zh-CN' && n === 1) key = 'away.oneHour'
                 if (currentConfig.language === 'ar' && n === 2) key = 'away.twoHours'
                 if (currentConfig.language === 'ar' && n > 10) key = 'away.manyHours'
-                select.add(new Option(t(key, { n }), String(n)))
+                const option = document.createElement('button')
+                option.type = 'button'
+                option.tabIndex = -1
+                option.value = String(n)
+                option.textContent = String(n)
+                option.setAttribute('role', 'menuitem')
+                option.setAttribute('aria-label', t(key, { n }))
+                hours.appendChild(option)
             }
-            select.value = ''
+        }
+
+        function setAwayMenuOpen(open, fromEnd = false) {
+            const trigger = document.getElementById('away-trigger')
+            const panel = document.getElementById('away-panel')
+            trigger.setAttribute('aria-expanded', String(open))
+            panel.hidden = !open
+            if (open) {
+                const hours = document.getElementById('away-hours')
+                const option = fromEnd ? hours.lastElementChild : hours.firstElementChild
+                option.focus({ preventScroll: true })
+                panel.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+            }
         }
 
         function renderQuietHours() {
@@ -939,6 +968,8 @@
         }
 
         function bindReminderControls() {
+            const picker = document.getElementById('away-picker')
+            const trigger = document.getElementById('away-trigger')
             const hours = document.getElementById('away-hours')
             const endAway = document.getElementById('btn-end-away')
             const toggle = document.getElementById('quiet-enabled')
@@ -948,17 +979,20 @@
             const error = document.getElementById('quiet-error')
 
             async function setAway(duration) {
+                if (trigger.disabled) return
                 const message = document.getElementById('away-error')
                 message.hidden = true
-                hours.disabled = endAway.disabled = true
+                setAwayMenuOpen(false)
+                trigger.disabled = endAway.disabled = true
                 try {
                     updateTimerDisplay(await invoke('set_away', { hours: duration }))
                 } catch (err) {
                     message.hidden = false
                     console.error(err)
                 } finally {
-                    hours.value = ''
-                    hours.disabled = endAway.disabled = false
+                    trigger.disabled = endAway.disabled = false
+                    const action = picker.hidden ? endAway : trigger
+                    action.focus({ preventScroll: true })
                 }
             }
 
@@ -999,8 +1033,41 @@
                 }
             }
 
-            hours.disabled = false
-            hours.addEventListener('change', () => setAway(Number(hours.value)))
+            trigger.disabled = false
+            trigger.addEventListener('click', () => setAwayMenuOpen(trigger.getAttribute('aria-expanded') !== 'true'))
+            trigger.addEventListener('keydown', (event) => {
+                if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+                event.preventDefault()
+                setAwayMenuOpen(true, event.key === 'ArrowUp')
+            })
+            hours.addEventListener('click', (event) => {
+                const option = event.target.closest('button')
+                if (option) void setAway(Number(option.value))
+            })
+            hours.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape') {
+                    setAwayMenuOpen(false)
+                    trigger.focus()
+                    return
+                }
+                const index = Number(event.target.value) - 1
+                const forward = document.documentElement.dir === 'rtl' ? -1 : 1
+                const next = {
+                    ArrowRight: index + forward, ArrowLeft: index - forward,
+                    ArrowDown: index + 6, ArrowUp: index - 6,
+                    Home: 0, End: hours.children.length - 1
+                }[event.key]
+                if (next === undefined) return
+                event.preventDefault()
+                hours.children[next]?.focus()
+            })
+            document.addEventListener('click', (event) => {
+                if (!picker.contains(event.target)) setAwayMenuOpen(false)
+            })
+            document.addEventListener('focusin', (event) => {
+                if (!picker.contains(event.target)) setAwayMenuOpen(false)
+            })
+            window.addEventListener('blur', () => setAwayMenuOpen(false))
             endAway.addEventListener('click', () => setAway(0))
             toggle.disabled = false
             toggle.addEventListener('change', saveQuietHours)

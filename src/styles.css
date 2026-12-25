@@ -439,8 +439,7 @@ body {
   margin-top: 18px;
 }
 
-.hero-actions .action-button:not([hidden]),
-.away-picker:not([hidden]) {
+.hero-actions .action-button:not([hidden]) {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -451,25 +450,101 @@ body {
   height: 16px;
 }
 
-.away-picker {
-  position: relative;
+.hero-card:has(.away-panel:not([hidden])) {
+  overflow: visible;
+  z-index: 2;
 }
 
-.away-picker svg {
-  position: absolute;
-  pointer-events: none;
+.away-picker {
+  position: relative;
+  z-index: 2;
+}
+
+.away-picker .away-trigger {
+  padding-inline: 14px 12px;
+  background: var(--bg-sidebar);
+  font-weight: 500;
+}
+
+.away-trigger svg {
   color: var(--text-secondary);
 }
 
-.away-picker svg:first-child {
-  inset-inline-start: 14px;
+.away-trigger svg:last-child {
+  transition: transform 160ms ease;
 }
 
-.away-picker svg:last-child {
-  inset-inline-end: 12px;
+.away-trigger[aria-expanded="true"] {
+  border-color: var(--border-accent);
+  background: rgba(16, 185, 129, 0.08);
 }
 
-.away-picker select,
+.away-trigger[aria-expanded="true"] svg:last-child {
+  color: var(--accent-green);
+  transform: rotate(180deg);
+}
+
+.away-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 304px;
+  padding: 14px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(155deg, var(--bg-panel-hover), transparent), var(--bg-deep);
+  box-shadow: 0 16px 38px rgba(2, 6, 23, 0.32), inset 0 1px rgba(255, 255, 255, 0.04);
+}
+
+[data-theme="light"] .away-panel {
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+}
+
+.away-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.away-heading svg {
+  color: var(--accent-gold);
+}
+
+.away-hours {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+}
+
+.away-hours button {
+  height: 36px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--border-light);
+  color: var(--text-primary);
+  font-weight: 500;
+  font-family: inherit;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.away-hours button:hover,
+.away-hours button:focus-visible {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(251, 191, 36, 0.12));
+  box-shadow: inset 0 0 0 1px var(--border-accent);
+}
+
+.away-hours button:focus-visible {
+  outline: 2px solid var(--accent-green);
+  outline-offset: 1px;
+}
+
 .quiet-times input {
   background: var(--bg-sidebar);
   color: var(--text-primary);
@@ -480,31 +555,14 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-[data-theme="dao"] .away-picker select,
 [data-theme="dao"] .quiet-times input {
   color-scheme: dark;
 }
 
-.away-picker select {
-  appearance: none;
-  background: var(--bg-deep);
-  min-height: 42px;
-  padding-inline: 38px 34px;
-  font-size: 14px;
-  font-weight: 500;
-}
-
-.away-picker option {
-  background: var(--bg-deep);
-  color: var(--text-primary);
-}
-
-.away-picker select:hover,
 .quiet-times input:hover {
   border-color: var(--border-accent);
 }
 
-.away-picker select:focus-visible,
 .quiet-times input:focus-visible,
 .quiet-heading input:focus-visible + .slider {
   outline: 2px solid var(--accent-green);
