@@ -10,6 +10,7 @@
     <script src="sortable.min.js"></script>
     <script src="i18n.js"></script>
     <script src="app-config.js"></script>
+    <script src="dashboard-clock.js"></script>
     <script src="video-library.js"></script>
     <script src="playlist.js"></script>
 </head>
@@ -423,7 +424,7 @@
                             </div>
                             <div class="language-picker" id="setting-language-picker">
                                 <button type="button" class="language-trigger" id="setting-language-trigger"
-                                    aria-haspopup="listbox" aria-expanded="false">
+                                    aria-haspopup="listbox" aria-controls="setting-language-menu" aria-expanded="false">
                                     <span class="language-current" id="setting-language-current">简体中文</span>
                                     <i data-lucide="chevron-down"></i>
                                 </button>
@@ -603,6 +604,10 @@
             picker.classList.toggle('open', isOpen)
             trigger.setAttribute('aria-expanded', String(isOpen))
             menu.hidden = !isOpen
+            if (isOpen) {
+                menu.querySelector('[aria-selected="true"]')?.focus({preventScroll:true})
+                menu.scrollIntoView({block:'nearest',inline:'nearest'})
+            }
         }
 
         function syncLanguagePicker() {
@@ -614,6 +619,9 @@
             document.querySelectorAll('[data-language-option]').forEach((option) => {
                 const optionLanguage = option.getAttribute('data-language-option')
                 const isSelected = optionLanguage === currentConfig.language
+                option.tabIndex = -1
+                option.lang = optionLanguage
+                option.dir = optionLanguage === 'ar' ? 'rtl' : 'ltr'
                 option.classList.toggle('is-selected', isSelected)
                 option.setAttribute('aria-selected', String(isSelected))
 
@@ -811,13 +819,15 @@
                     }))
                 }
                 showProgress = true
-                const percent = Number.isFinite(Number(updateUiState.progressPercent))
+                const percent = Number.isFinite(updateUiState.progressPercent)
                     ? Math.max(0, Math.min(100, Number(updateUiState.progressPercent)))
                     : 0
                 progressFill.style.width = `${percent}%`
-                progressLabel = t('system.updateDownloadProgress', {
+                progressLabel = updateUiState.progressPercent == null ? t('system.updateStatusDownloading') : t('system.updateDownloadProgress', {
                     percent: percent.toFixed(0)
                 })
+            } else if (updateUiState.phase === 'verifying' || updateUiState.phase === 'installed') {
+                statusText.textContent = t(updateUiState.phase === 'verifying' ? 'updates.verifying' : 'updates.restart')
             } else if (updateUiState.phase === 'installing') {
                 statusText.textContent = t('system.updateStatusInstalling')
                 if (updateUiState.latestVersion) {
@@ -830,7 +840,7 @@
                 progressLabel = '100%'
             } else if (updateUiState.phase === 'error') {
                 statusText.textContent = t('system.updateStatusError')
-                noteText = updateUiState.errorMessage || ''
+                noteText = t(updateUiState.errorMessage || 'updates.failed')
             }
 
             metaParts.push(t('system.updateMetaSource'))
@@ -839,9 +849,10 @@
             installButton.hidden = !showInstallButton
             const isBusy = updateUiState.phase === 'checking'
                 || updateUiState.phase === 'downloading'
-                || updateUiState.phase === 'installing'
+                || updateUiState.phase === 'installing' || updateUiState.phase === 'verifying'
+                || updateUiState.phase === 'installed'
             checkButton.disabled = isBusy
-            installButton.disabled = isBusy
+            installButton.disabled = isBusy || !showInstallButton
 
             notes.hidden = !noteText
             notes.textContent = noteText
@@ -870,30 +881,46 @@
             return [Math.floor(value / 60), value % 60].map(part => String(part).padStart(2, '0')).join(':')
         }
 
+        const dashboardClock = window.vitalityClock.create({
+            read: () => invoke('get_timer_status'),
+            apply: updateTimerDisplay,
+            onError: showError,
+            visible: () => !document.hidden && document.getElementById('nav-home').classList.contains('active'),
+            draw: seconds => {
+                const display = document.getElementById('timer-display')
+                const value = seconds == null ? formatTimePair(timerStatus.quietHours.end)
+                    : timerStatus.awaySeconds > 0 ? formatClockDuration(seconds) : formatTimePair(seconds)
+                if (display.textContent !== value) display.textContent = value
+            }
+        })
+
         function updateTimerDisplay(status, force = false) {
             const previous = timerStatus
+            if (status.sampledMonoMs < previous?.sampledMonoMs) return
             timerStatus = status
-            const { remaining, awaySeconds, quietActive, quietHours } = status
+            dashboardClock.accept(status)
+            const { awaySeconds, quietActive, quietHours } = status
             const away = awaySeconds > 0
-            const paused = away || quietActive
+            const idle = status.idle && !away && !quietActive
+            const paused = away || quietActive || idle || status.protected
+            const modeKey = status.onBreak ? 'home.inBreak' : status.protected ? 'reminders.paused'
+                : away ? 'away.mode' : quietActive ? 'quiet.mode' : idle ? 'home.idle' : null
             const end = formatTimePair(quietHours.end)
-            const display = document.getElementById('timer-display')
-            display.textContent = away ? formatClockDuration(awaySeconds)
-                : quietActive ? end : formatTimePair(remaining)
             if (!force && previous && (previous.awaySeconds > 0) === away
-                && previous.quietActive === quietActive && previous.quietHours.end === quietHours.end) return
-            document.getElementById('hero-title').textContent = t(paused ? 'reminders.paused' : 'home.heroTitle')
+                && previous.quietActive === quietActive && previous.quietHours.end === quietHours.end
+                && previous.onBreak === status.onBreak && previous.idle === status.idle && previous.protected === status.protected) return
+            document.getElementById('hero-title').textContent = t(status.onBreak ? 'home.inBreak' : paused ? 'reminders.paused' : 'home.heroTitle')
             document.getElementById('timer-label').textContent = t(
-                away ? 'away.remaining' : quietActive ? 'quiet.until' : 'home.nextBreak'
+                away ? 'away.remaining' : quietActive ? 'quiet.until' : status.onBreak ? 'home.afterBreak'
+                    : paused ? 'home.heldDuration' : 'home.nextBreak'
             )
-            document.getElementById('focus-mode').textContent = t(
-                away ? 'away.mode' : quietActive ? 'quiet.mode' : 'home.focusMode'
-            )
-            document.getElementById('sidebar-status').textContent = t(
-                away ? 'away.mode' : quietActive ? 'quiet.mode' : 'cat.sleeping'
-            )
+            const startLabel = document.querySelector('#btn-start-break-now [data-i18n]')
+            startLabel.textContent = t(status.onBreak ? 'home.showBreak' : 'home.startBreakNow')
+            document.getElementById('focus-mode').textContent = t(modeKey || 'home.focusMode')
+            document.getElementById('sidebar-status').textContent = t(modeKey || 'cat.sleeping')
             document.getElementById('hero-subtitle').textContent = t(
-                away && quietActive ? 'reminders.overlap' : paused ? 'reminders.notice' : 'home.heroSubtitle',
+                status.protected ? 'home.protected' : idle ? 'home.idleReset'
+                    : away && quietActive ? 'reminders.overlap' : paused ? 'reminders.notice' : 'home.heroSubtitle',
                 { end }
             )
             if (away) setAwayMenuOpen(false)
@@ -1179,6 +1206,7 @@
             playlist = window.createPlaylist({
                 t, getConfig: () => currentConfig, showError,
                 readSnapshot: () => invoke('get_video_library_snapshot'),
+                async syncConfig() { currentConfig = await configApi.loadConfig(true) },
                 save: persistConfig, setCount: setVideoCountDisplay,
                 setIssue(issue) { libraryIssue = issue; renderBreakStrategySummary() },
                 formatDuration: formatClockDuration,
@@ -1198,14 +1226,19 @@
                     return saved
                 }
             })
+            await listen('queue-preview-invalidated', () => void playlist.refresh())
             await listen('queue-changed', async ({ payload }) => {
-                if (payload.queueRevision <= currentConfig.queueRevision) return
-                if (payload.libraryChanged || payload.queueRevision > currentConfig.queueRevision + 1) {
-                    currentConfig = await configApi.loadConfig(true)
-                } else {
-                    currentConfig = configApi.acceptConfig({ ...currentConfig, ...payload })
-                }
-                playlist.changed(payload)
+                if (payload.queueRevision < currentConfig.queueRevision) return
+                try {
+                    if (payload.queueRevision > currentConfig.queueRevision) {
+                        if (payload.libraryChanged || payload.queueRevision > currentConfig.queueRevision + 1) {
+                            currentConfig = await configApi.loadConfig(true)
+                        } else {
+                            currentConfig = configApi.acceptConfig({ ...currentConfig, ...payload })
+                        }
+                    }
+                    playlist.changed(payload)
+                } catch (error) { showError(error) }
             })
         }
 
@@ -1237,17 +1270,10 @@
                 await loadRuntimeInfo()
                 setShortcutFeedback('system.shortcutUpdateSuccess', 'success')
             } catch (error) {
-                console.error('更新快捷键失败。', error)
                 shortcutDraft = ''
                 await loadRuntimeInfo()
                 const message = String(error || '')
-                if (message.includes('至少') || message.includes('modifier')) {
-                    setShortcutFeedback('system.shortcutInvalid', 'error')
-                } else if (message.includes('占用') || message.includes('FailedToRegister')) {
-                    setShortcutFeedback('system.shortcutConflict', 'error')
-                } else {
-                    setShortcutFeedback('system.shortcutUpdateFailed', 'error')
-                }
+                setShortcutFeedback(message.startsWith('system.shortcut') ? message : 'system.shortcutUpdateFailed', 'error')
             }
         }
 
@@ -1265,7 +1291,18 @@
                 ['btn-wc-close', 'hide'], ['btn-wc-minimize', 'minimize'],
                 ['btn-wc-maximize', 'toggle-fullscreen']
             ]) {
-                bindReliableAction(document.getElementById(id), () => invoke('control_window', { action, label: 'main' }))
+                const button = document.getElementById(id)
+                bindReliableAction(button, async () => {
+                    const fullscreen = await invoke('control_window', { action, label: 'main' })
+                    if (action === 'toggle-fullscreen' && typeof fullscreen === 'boolean') {
+                        const key = fullscreen ? 'window.exitFullscreen' : 'window.enterFullscreen'
+                        button.dataset.i18nTitle = key
+                        button.dataset.i18nAriaLabel = key
+                        button.title = t(key)
+                        button.setAttribute('aria-label', button.title)
+                        button.setAttribute('aria-pressed', String(fullscreen))
+                    }
+                })
             }
         }
 
@@ -1325,6 +1362,7 @@
                                 contentArea.scrollTop = tabScrollPositions.get(targetId) || 0
                             })
                         }
+                        void dashboardClock.refresh()
                         if (targetId === 'tab-media') void playlist.refresh()
                         else playlist.suspend()
                         renderIcons()
@@ -1433,7 +1471,29 @@
                 setLanguageMenuOpen(!isOpen)
             })
 
-            languageMenu.querySelectorAll('[data-language-option]').forEach((option) => {
+            const languages = [...languageMenu.querySelectorAll('[data-language-option]')]
+            languagePicker.addEventListener('keydown', event => {
+                if (shortcutCaptureActive) return
+                if (event.key === 'Escape' && !languageMenu.hidden) {
+                    event.preventDefault()
+                    setLanguageMenuOpen(false)
+                    languageTrigger.focus({ preventScroll: true })
+                    return
+                }
+                if (!['ArrowDown','ArrowUp','Home','End'].includes(event.key)) return
+                event.preventDefault()
+                const wasClosed = languageMenu.hidden
+                if (wasClosed) setLanguageMenuOpen(true)
+                const index = languages.indexOf(document.activeElement)
+                const step = wasClosed ? 0 : event.key === 'ArrowDown' ? 1 : -1
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? languages.length - 1
+                    : (index + step + languages.length) % languages.length
+                languages[next].focus()
+            })
+            languagePicker.addEventListener('focusout', event => {
+                if (!languagePicker.contains(event.relatedTarget)) setLanguageMenuOpen(false)
+            })
+            languages.forEach((option) => {
                 option.addEventListener('click', async (event) => {
                     event.preventDefault()
                     const language = option.getAttribute('data-language-option')
@@ -1442,6 +1502,7 @@
                     }
 
                     setLanguageMenuOpen(false)
+                    languageTrigger.focus({ preventScroll: true })
                     try { await persistConfig({ language }) } catch { return }
                     applyLanguage(currentConfig.language)
                 })
@@ -1595,12 +1656,14 @@
                     notes: '',
                     publishedAt: '',
                     progressPercent: null,
-                    errorMessage: String(error)
+                    errorMessage: String(error).startsWith('updates.') ? String(error) : 'updates.failed'
                 })
             }
         }
 
         async function installUpdate() {
+            if (updateUiState.phase !== 'available' || !updateUiState.latestVersion) return
+            const expectedVersion = updateUiState.latestVersion
             setUpdateUiState({
                 phase: 'downloading',
                 auto: false,
@@ -1609,9 +1672,9 @@
             })
 
             try {
-                const result = await invoke('install_update')
+                const result = await invoke('install_update', { expectedVersion })
                 setUpdateUiState({
-                    phase: 'installing',
+                    phase: 'installed',
                     latestVersion: result && result.version ? result.version : updateUiState.latestVersion,
                     progressPercent: 100,
                     errorMessage: ''
@@ -1620,7 +1683,7 @@
                 setUpdateUiState({
                     phase: 'error',
                     progressPercent: null,
-                    errorMessage: String(error)
+                    errorMessage: String(error).startsWith('updates.') ? String(error) : 'updates.failed'
                 })
             }
         }
@@ -1655,26 +1718,12 @@
 
             listen('update-download-progress', (event) => {
                 const payload = event.payload || {}
-                const percent = Number.isFinite(Number(payload.percent))
-                    ? Number(payload.percent)
-                    : updateUiState.progressPercent
-
-                if (payload.stage === 'downloading') {
-                    setUpdateUiState({
-                        phase: 'downloading',
-                        latestVersion: payload.version || updateUiState.latestVersion,
-                        progressPercent: percent
-                    })
-                    return
-                }
-
-                if (payload.stage === 'installing') {
-                    setUpdateUiState({
-                        phase: 'installing',
-                        latestVersion: payload.version || updateUiState.latestVersion,
-                        progressPercent: 100
-                    })
-                }
+                const order = ['downloading', 'verifying', 'installing']
+                if (!order.includes(updateUiState.phase) || payload.version !== updateUiState.latestVersion
+                    || order.indexOf(payload.stage) < order.indexOf(updateUiState.phase)) return
+                const percent = Number.isFinite(payload.percent) ? Math.trunc(payload.percent) : null
+                if (updateUiState.phase === payload.stage && updateUiState.progressPercent === percent) return
+                setUpdateUiState({ phase: payload.stage, progressPercent: percent })
             })
         }
 
@@ -1701,6 +1750,8 @@
             await loadRuntimeInfo()
             updateTimerDisplay(await invoke('get_timer_status'))
             bindReminderControls()
+            window.addEventListener('focus', dashboardClock.refresh)
+            document.addEventListener('visibilitychange', dashboardClock.refresh)
             const videoCount = currentConfig.videoSource
                 ? await invoke('get_video_count', { sourcePath: currentConfig.videoSource })
                 : 0

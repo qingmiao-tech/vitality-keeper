@@ -1,5 +1,5 @@
 (() => {
-  function createPlaylist({ t, readSnapshot, getConfig, save, choose, selectSource, showError, setCount, setIssue, formatDuration, mediaUrl }) {
+  function createPlaylist({ t, readSnapshot, getConfig, syncConfig, save, choose, selectSource, showError, setCount, setIssue, formatDuration, mediaUrl }) {
     const panel = document.getElementById('tab-media')
     const list = document.getElementById('video-playlist')
     const preview = document.getElementById('next-video-preview')
@@ -13,6 +13,7 @@
     let changes = null
     let sortable = null
     let dirty = true
+    let generation = 0
 
     const active = () => !document.hidden && panel.style.display !== 'none'
     const filename = path => path.split(/[\\/]/).pop() || path
@@ -127,13 +128,15 @@
     }
 
     function suspend() {
+      generation++
       gate.cancel()
       probes.cancel()
       list.removeAttribute('aria-busy')
     }
 
-    async function refresh() {
+    async function refresh(canResync = true) {
       suspend()
+      const token = generation
       dirty = true
       if (!active()) return
       list.setAttribute('aria-busy', 'true')
@@ -144,14 +147,26 @@
         message.textContent = ''
       }
       try {
-        await gate.load(readSnapshot, () => ({ source: getConfig().videoSource, queueRevision: getConfig().queueRevision }), value => {
-          render(value)
-          list.removeAttribute('aria-busy')
-        })
+        const result = await gate.load(readSnapshot, () => {
+          const { videoSource, queueRevision } = getConfig()
+          return { source:videoSource, queueRevision }
+        }, render)
+        if (token !== generation) return
+        if (result === 'mismatch') {
+          if (!canResync) {
+            message.textContent = t('media.staleQueue')
+            showError('media.staleQueue')
+            return
+          }
+          await syncConfig()
+          if (token === generation && active()) await refresh(false)
+        }
       } catch (error) {
-        list.removeAttribute('aria-busy')
+        if (token !== generation) return
         message.textContent = t('media.readError')
         showError(error)
+      } finally {
+        if (token === generation) list.removeAttribute('aria-busy')
       }
     }
 

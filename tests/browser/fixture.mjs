@@ -19,11 +19,19 @@ export function appPage(file) {
   return pathToFileURL(path.resolve(root, file)).href
 }
 
-export async function openDashboard(browser, { count = 7, language = 'zh-CN', width = 1024, height = 720 } = {}) {
-  const page = await browser.newPage({ viewport: { width, height } })
+export async function openDashboard(browser, { count = 7, language = 'zh-CN', width = 1024, height = 720, longNames = false, metadata = false, touch = false, src } = {}) {
+  const page = await browser.newPage({ viewport: { width, height }, hasTouch:touch })
   page.setDefaultTimeout(4500)
-  await page.addInitScript(({ count, language }) => {
-    const files = Array.from({length: count}, (_, i) => 'exercise-' + (i + 1) + '.mp4')
+  await page.addInitScript(({ count, language, longNames, metadata }) => {
+    if (metadata) {
+      Object.defineProperty(HTMLMediaElement.prototype, 'duration', { get:() => 125.5 })
+      Object.defineProperty(HTMLMediaElement.prototype, 'src', { set() {
+        queueMicrotask(() => this.onloadedmetadata?.())
+      } })
+      HTMLMediaElement.prototype.load = () => {}
+    }
+    const prefix = longNames ? '第十套办公室颈肩舒展与眼部放松训练视频 - 完整教学版 - ' : 'exercise-'
+    const files = Array.from({length: count}, (_, i) => prefix + (i + 1) + '.mp4')
     const app = { language, autoCheckUpdatesEnabled: false, autostartEnabled: false, revision: 0, queueRevision: 0,
       videoSource: 'videos', nextVideoPath: files[0], disabledVideos: [], customVideoOrder: files }
     const api = window.fixture = { app, calls: {}, handlers: {}, failures: [], delay: 0 }
@@ -52,7 +60,16 @@ export async function openDashboard(browser, { count = 7, language = 'zh-CN', wi
         if (api.reject === cmd) throw new Error('simulated failure')
         switch (cmd) {
           case 'get_app_config': return structuredClone(app)
-          case 'get_timer_status': return { remaining: 2700, quietHours: {enabled:false,start:1320,end:480}, quietActive:false,awaySeconds:0 }
+          case 'check_for_updates': return api.update || {available:false,version:'0.2.6'}
+          case 'install_update': {
+            api.installVersion=args.expectedVersion
+            return new Promise((resolve,reject) => {
+              api.installed=() => resolve({version:api.installVersion})
+              api.invalid=() => reject('updates.invalidSignature')
+            })
+          }
+          case 'get_timer_status': return { remaining:2700, focusLeftMs:2700000, sampledMonoMs:performance.now(),
+            quietHours:{enabled:false,start:1320,end:480},quietActive:false,awaySeconds:0,...api.timer }
           case 'get_runtime_info': return {version:'0.2.6', dndSupported:true, idleSupported:true}
           case 'get_autostart_enabled': return false
           case 'get_video_count': return files.length
@@ -65,13 +82,19 @@ export async function openDashboard(browser, { count = 7, language = 'zh-CN', wi
           case 'set_next_video_path': return save({nextVideoPath:args.videoPath})
           case 'update_app_config': return save(args.config)
           case 'start_break_now_command': return new Promise(resolve => setTimeout(resolve, api.delay))
-          case 'control_window': case 'reset_break_cycle': return null
+          case 'control_window': {
+            api.windowOps ??= []
+            api.windowOps.push(args.action)
+            if (args.action === 'toggle-fullscreen') return (api.fullscreen = !api.fullscreen)
+            return null
+          }
+          case 'reset_break_cycle': return null
           default: throw new Error('Unhandled command ' + cmd)
         }
       } }
     }
-  }, {count,language})
-  await page.goto(appPage('dashboard.html'))
+  }, {count,language,longNames,metadata})
+  await page.goto(src ? pathToFileURL(path.join(src,'dashboard.html')).href : appPage('dashboard.html'))
   await page.waitForFunction(() => window.fixture.calls.get_video_count > 0)
   return page
 }

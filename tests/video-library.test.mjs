@@ -72,3 +72,19 @@ test('only the latest request for the current directory may replace the preview'
   await stale
   assert.deepEqual(rendered, ['B'])
 })
+
+test('A to B to A shares active probes until they settle, even if A temporarily left the cache', async () => {
+  const {durationQueue} = await loadLibrary()
+  const reads=[]
+  const outputs=[]
+  let release
+  const hold=new Promise(resolve => {release=resolve})
+  const q=durationQueue(async file=>{reads.push(file);await hold;return 15})
+  const first=q.start(rows(3,'A'),()=>outputs.push('obsolete'))
+  const second=q.start(rows(3,'B'),()=>outputs.push('obsolete'))
+  const third=q.start(rows(3,'A'),item=>outputs.push(item.path))
+  release()
+  await Promise.all([first,second,third])
+  assert.deepEqual(reads.sort(),['A0','A1','A2'])
+  assert.deepEqual(outputs.sort(),['A0','A1','A2'])
+})

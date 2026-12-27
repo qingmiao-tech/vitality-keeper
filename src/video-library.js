@@ -1,9 +1,14 @@
 (() => {
   function durationQueue(read) {
     const cache = new Map()
+    const pending = new Map()
     const identity = row => JSON.stringify([row.path, row.size, row.modifiedMs])
     let current = null
     let workers = 0
+
+    async function probe(path) {
+      try { return await read(path) } catch { return null }
+    }
 
     async function worker() {
       workers++
@@ -12,13 +17,16 @@
           const job = current
           const row = job.rows[job.index++]
           const key = identity(row)
-          let result = cache.get(key)
-          if (!result) {
-            result = Promise.resolve(read(row.path)).catch(() => null)
-            cache.set(key, result)
+          let duration = cache.get(key)
+          if (duration === undefined) {
+            // A -> B -> A may return to the same file before the first probe
+            // resolves. Only settled metadata belongs to the prunable cache.
+            const request = pending.get(key) || probe(row.path)
+            pending.set(key, request)
+            duration = await request
+            if (pending.get(key) === request) pending.delete(key)
+            if (duration && row.modifiedMs != null && current?.wanted.has(key)) cache.set(key, duration)
           }
-          const duration = await result
-          if ((!duration || row.modifiedMs == null) && cache.get(key) === result) cache.delete(key)
           if (current === job) job.render(row, duration)
         }
       } finally {
@@ -41,9 +49,9 @@
       for (const key of cache.keys()) if (!wanted.has(key)) cache.delete(key)
       if (!rows.length) return Promise.resolve()
       return new Promise(finish => {
-        current = { rows, render, index: 0, finish }
+        current = { rows, render, index: 0, finish, wanted }
         // Running readers take their next job from the newest generation only.
-        while (workers < 3 && current.index < rows.length) void worker()
+        while (current && workers < 3 && current.index < rows.length) void worker()
       })
     }
 
@@ -63,9 +71,11 @@
           if (request === generation) throw error
           return
         }
+        if (request !== generation) return
         const { source, queueRevision } = current()
-        if (request !== generation || source !== value.source || queueRevision !== value.queueRevision) return
+        if (source !== value.source || queueRevision !== value.queueRevision) return 'mismatch'
         apply(value)
+        return 'applied'
       }
     }
   }

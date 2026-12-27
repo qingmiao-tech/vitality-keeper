@@ -4,12 +4,59 @@
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
   const until = async check => {
     for (let i = 0; i < 300; i++) {
-      if (check()) return
+      if (await check()) return
       await wait(50)
     }
     throw Error('timeout')
   }
-  if (windows.getCurrentWindow().label !== 'main') return
+  const label = windows.getCurrentWindow().label
+  if (label !== 'main') {
+    const serial = Number(label.split('_').at(-1))
+    await checkpoint('listening',serial)
+    const video = document.querySelector('video')
+    video.addEventListener('loadedmetadata', () => checkpoint('metadata',serial), { once:true })
+    video.addEventListener('playing', () => checkpoint('playing',serial), { once:true })
+    if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => checkpoint('frame',serial))
+    {
+      const panel = document.querySelector('.completion-panel')
+      new MutationObserver(async () => {
+        if (!panel.classList.contains('active')) return
+        const position = video.currentTime
+        await checkpoint('panel',serial)
+        await wait(1000)
+        if (!video.paused || !video.muted || video.currentTime !== position) await checkpoint('failed',12)
+        else await checkpoint('stopped',serial)
+      }).observe(panel,{attributes:true,attributeFilter:['class']})
+    }
+    const controls = new MutationObserver(events => {
+      for (const {target} of events) {
+        const name = target.dataset.icon
+        if (name) void checkpoint('icon-' + name.replace(/[0-9]/g, ''),serial)
+      }
+    })
+    for (const button of document.querySelectorAll('.island-btn')) {
+      controls.observe(button,{attributes:true,attributeFilter:['data-icon']})
+    }
+    return
+  }
+  const scene = (action='status') => core.invoke('audit_scene',{action})
+  const expect = (value) => { if (!value) throw Error('test assertion') }
+  const status = async check => until(async () => check(await scene()))
+  const close = async (action='close') => {
+    await scene(action)
+    await status(s => !s.media && !s.windows)
+    await checkpoint('closed')
+  }
+  const start = async (expected) => {
+    await checkpoint('intent')
+    await core.invoke('start_break_now_command')
+    await status(s => s.windows > 0 && s.media?.expectedScreens === s.media?.readyScreens)
+    const {media,windows} = await scene()
+    expect(windows === media.expectedScreens && media.muted && media.leader)
+    if (expected) expect(expected === media.videoPath)
+    await checkpoint('ready',windows)
+    return media
+  }
   let phase = 1
   try {
     await checkpoint('page-loaded')
@@ -43,6 +90,95 @@
     await core.invoke('update_app_config',{config:{theme: manual.theme === 'dao' ? 'light' : 'dao'}})
     if ((await core.invoke('get_app_config')).nextVideoPath !== chosen) throw Error('queue rollback')
     await checkpoint('queue-stable')
+    phase = 6
+    const mode = (await scene()).mode
+    if (mode === 'launch-failure' || mode === 'reset-during-open') {
+      const opening = core.invoke('start_break_now_command').then(() => true, () => false)
+      if (mode === 'reset-during-open') {
+        await status(s => s.media)
+        await core.invoke('reset_break_cycle')
+      }
+      const result = await opening
+      if (mode === 'launch-failure') expect(!result)
+      await status(s => !s.media && !s.windows)
+      expect((await core.invoke('get_app_config')).nextVideoPath === chosen)
+      await checkpoint('abort-clean')
+    }
+    const first = await start(chosen)
+    phase = 7
+    await status(s => s.media.currentTime > 0.1)
+    await scene('pause')
+    await status(s => s.media.paused)
+    const anchor = (await scene()).media.anchorRevision
+    await scene('fullscreen')
+    await status(s => !s.media.fullscreen)
+    expect((await scene()).media.anchorRevision === anchor)
+    await scene('resume')
+    await status(s => !s.media.paused)
+    await checkpoint('controls')
+    phase = 8
+    if (mode === 'fixed') {
+      expect(first.breakStrategy === 'fixed')
+      for (let i = 0; i < 80 && !(await scene()).media.completed; i++) await wait(1000)
+      const result = (await scene()).media
+      expect(result.completed && result.paused && !result.fixedRemainingMs)
+      await wait(1200)
+      await close('finish')
+      await checkpoint('done')
+      return
+    }
+    if (first.expectedScreens > 1) {
+      await scene('detach')
+      await status(s => s.media.leader && s.media.leader !== first.leader && s.media.readyScreens === first.expectedScreens)
+      await checkpoint('handover')
+    }
+    phase = 9
+    await close('postpone')
+    expect((await core.invoke('get_video_library_snapshot')).nextVideoPath === chosen)
+    await checkpoint('replay-preview')
+    await start(chosen)
+    await close()
+    await checkpoint('postponed-once')
+    phase = 10
+    if (snapshot.videos.length > 1) expect((await core.invoke('get_app_config')).nextVideoPath !== chosen)
+    const cycles = mode === 'cycles' ? 100 : ['files','complete'].includes(mode) ? snapshot.videos.length : 0
+    for (let i = 0; i < cycles; i++) {
+      const predicted = (await core.invoke('get_video_library_snapshot')).nextVideoPath
+      const media = await start(predicted)
+      if (mode === 'complete') {
+        phase = 11
+        expect(media.breakStrategy === 'video' && media.videoDuration > 0)
+        const duration = Math.round(media.videoDuration * 1000)
+        await checkpoint('duration-ms',duration)
+        const started = performance.now()
+        let last = 0
+        let lastSample = started
+        let heartbeat = started
+        while (true) {
+          await wait(1000)
+          const { media: current, windows } = await scene()
+          expect(current?.sessionId === media.sessionId && current.videoPath === predicted)
+          expect(current.readyScreens === media.expectedScreens && windows === media.expectedScreens)
+          expect(current.muted && current.breakStrategy === 'video' && current.currentTime >= last)
+          if (current.completed) {
+            expect(current.paused && Math.abs(current.currentTime - media.videoDuration) < 0.3)
+            expect(performance.now()-started >= duration-2000)
+            await checkpoint('completed-ms',Math.round(current.currentTime*1000))
+            break
+          }
+          if (current.currentTime > last) lastSample = performance.now()
+          last = current.currentTime
+          expect(performance.now()-lastSample < 20000 && performance.now()-started < duration+90000)
+          if (performance.now()-heartbeat >= 30000) {
+            await checkpoint('position-ms',Math.round(last*1000))
+            heartbeat=performance.now()
+          }
+        }
+        await wait(1200)
+        await close('finish')
+      } else await close()
+      await checkpoint('cycle',i+1)
+    }
     await checkpoint('done')
   } catch { await checkpoint('failed', phase) }
 })()

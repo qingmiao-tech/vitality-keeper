@@ -96,6 +96,7 @@ body {
 }
 
 .titlebar .brand {
+  pointer-events: none;
   font-size: 13px;
   letter-spacing: 1px;
   color: var(--text-secondary);
@@ -1789,7 +1790,7 @@ input:checked+.slider:before {
   transition: background 0.18s, border-color 0.18s, color 0.18s;
 }
 
-.playlist-next-button:hover:not(:disabled) {
+.playlist-next-button:hover:not(:disabled):not(.playlist-badge) {
   background: rgba(16, 185, 129, 0.12);
   border-color: rgba(16, 185, 129, 0.22);
   color: var(--text-primary);
@@ -1825,7 +1826,7 @@ input:checked+.slider:before {
     rgba(255, 255, 255, 0.92);
 }
 
-[data-theme="light"] .playlist-badge {
+[data-theme="light"] .playlist-next-button.playlist-badge {
   color: #92400e;
   background: rgba(251, 191, 36, 0.18);
 }
@@ -1835,7 +1836,7 @@ input:checked+.slider:before {
   color: #475569;
 }
 
-[data-theme="light"] .playlist-next-button:hover:not(:disabled) {
+[data-theme="light"] .playlist-next-button:hover:not(:disabled):not(.playlist-badge) {
   color: #0f172a;
 }
 

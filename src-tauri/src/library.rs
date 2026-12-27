@@ -138,7 +138,7 @@ impl VideoLibrarySnapshot {
             .or_else(|| playable_videos.first())
             .cloned()
             .unwrap_or_default();
-        let issue = issue.or_else(|| {
+        let issue = issue.or({
             if videos.is_empty() {
                 Some(LibraryIssue::Empty)
             } else if playable_videos.is_empty() {

@@ -72,3 +72,128 @@ test('uncommitted settings are rolled back in the UI on write failure', async t 
   assert.equal(await page.locator('#setting-strict-mode').isEnabled(), true)
   assert.deepEqual(await page.evaluate(() => window.fixture.failures), [])
 })
+
+test('T1: dashboard keeps ticking between sparse events, resyncs after leaving home, and ignores a late reply', async t => {
+  const page = await openDashboard(browser)
+  t.after(() => page.close())
+  const clock = page.locator('#timer-display')
+  await page.waitForFunction(() => document.getElementById('timer-display').textContent === '44:59')
+  await page.click('#nav-system')
+  const before = await clock.textContent()
+  await page.waitForTimeout(1200)
+  assert.equal(await clock.textContent(), before)
+  await page.evaluate(() => { fixture.timer = {sampledMonoMs:90000,remaining:1234,focusLeftMs:1234000} })
+  await page.click('#nav-home')
+  await page.waitForFunction(() => document.getElementById('timer-display').textContent === '20:34')
+  await page.evaluate(() => fixture.handlers['timer-tick']({payload:{sampledMonoMs:80000,remaining:0}}))
+  assert.equal(await clock.textContent(),'20:34')
+})
+
+test('the updater cannot change releases, apply stale progress or install a rejected signature', async t => {
+  const page = await openDashboard(browser)
+  t.after(() => page.close())
+  await page.click('#nav-system')
+  await page.evaluate(() => { fixture.update = {available:true,version:'1.2.3',notes:'Release'} })
+  await page.click('#btn-check-updates')
+  await page.click('#btn-install-update')
+  await page.waitForFunction(() => fixture.installVersion === '1.2.3')
+  assert.equal(await page.locator('#btn-check-updates').isDisabled(),true)
+  await page.evaluate(() => {
+    const emit = (stage,percent,version='1.2.3') => fixture.handlers['update-download-progress']({payload:{stage,percent,version}})
+    emit('downloading',64)
+    emit('verifying',100)
+    emit('downloading',90)
+    emit('installing',100,'1.2.4')
+  })
+  assert.match(await page.locator('#update-status-text').textContent(), /验证/)
+  await page.evaluate(() => fixture.invalid())
+  await page.waitForFunction(() => !document.querySelector('#btn-check-updates').disabled)
+  assert.match(await page.locator('#update-status-notes').textContent(), /签名无效/)
+  assert.equal(await page.locator('#btn-install-update').isVisible(),false)
+  assert.equal(await page.evaluate(() => fixture.calls.install_update),1)
+  await page.evaluate(() => { fixture.reject = 'check_for_updates' })
+  await page.click('#btn-check-updates')
+  await page.click('#nav-home')
+  await page.click('#btn-start-break-now')
+  assert.equal(await page.evaluate(() => fixture.calls.start_break_now_command),1)
+})
+
+test('language picker is keyboard accessible, announces native names, and keeps RTL focus', async t => {
+  const page = await openDashboard(browser, {width:800,height:600})
+  t.after(() => page.close())
+  await page.click('#nav-system')
+  const trigger = page.locator('#setting-language-trigger')
+  await trigger.press('ArrowDown')
+  assert.equal(await page.evaluate(() => document.activeElement.lang), 'zh-CN')
+  await page.keyboard.press('End')
+  assert.equal(await page.evaluate(() => document.activeElement.lang), 'ar')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => document.documentElement.dir === 'rtl')
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'setting-language-trigger')
+  await trigger.press('Enter')
+  await page.keyboard.press('ArrowUp')
+  assert.equal(await page.evaluate(() => document.activeElement.lang), 'en-US')
+  await page.keyboard.press('Escape')
+  assert.equal(await trigger.getAttribute('aria-expanded'),'false')
+  assert.equal(await page.evaluate(() => fixture.app.language),'ar')
+})
+
+test('a long playlist keeps at least three full rows and accessible actions at supported sizes', async t => {
+  for (const [width,height,language] of [[800,600,'zh-CN'],[800,600,'ar'],[1024,720,'en-US'],[1440,900,'zh-CN']]) {
+    const page = await openDashboard(browser,{width,height,language,longNames:true})
+    t.after(() => page.close())
+    await page.click('#nav-media')
+    await page.waitForSelector('.playlist-title')
+    const metrics = await page.evaluate(() => {
+      const list=document.querySelector('#video-playlist')
+      const box=list.getBoundingClientRect()
+      const visible=[...list.children].filter(item => {
+        const row=item.getBoundingClientRect()
+        return row.top >= box.top && row.bottom <= box.bottom
+      })
+      return {visible:visible.length, overflow:list.scrollWidth - list.clientWidth, height:box.height,
+        usable:visible.every(item => item.querySelector('.playlist-title').title && item.querySelector('button.playlist-next-button').getAttribute('aria-label'))}
+    })
+    assert.ok(metrics.visible >= 3 && metrics.overflow <= 1 && metrics.usable,JSON.stringify({width,language,...metrics}))
+  }
+})
+
+test('U1: native window buttons fire once per mouse, touch and keyboard activation including two rapid clicks', async t => {
+  const page = await openDashboard(browser,{touch:true})
+  t.after(() => page.close())
+  const full = page.locator('#btn-wc-maximize')
+  await full.click({button:'right'})
+  await full.click()
+  assert.equal(await full.getAttribute('aria-pressed'),'true')
+  assert.equal(await full.getAttribute('aria-label'),'退出全屏')
+  await full.press('Enter')
+  assert.equal(await full.getAttribute('aria-pressed'),'false')
+  await full.evaluate(async button => {
+    button.click()
+    await new Promise(resolve => setTimeout(resolve,50))
+    button.click()
+  })
+  await page.tap('#btn-wc-minimize')
+  await page.locator('#btn-wc-close').press('Space')
+  assert.deepEqual(await page.evaluate(() => fixture.windowOps),[
+    'toggle-fullscreen','toggle-fullscreen','toggle-fullscreen','toggle-fullscreen','minimize','hide'
+  ])
+})
+
+test('Q2: when a queue event is lost, a mismatched snapshot causes one readback, never a stuck list',async t => {
+  const page=await openDashboard(browser)
+  t.after(()=>page.close())
+  await page.click('#nav-media')
+  await page.waitForSelector('.playlist-item.is-next')
+  await page.click('#nav-system')
+  await page.evaluate(()=>{
+    fixture.app.queueRevision++
+    fixture.app.revision++
+    fixture.app.nextVideoPath='exercise-5.mp4'
+  })
+  await page.click('#nav-media')
+  await page.waitForFunction(()=>document.getElementById('next-video-preview').textContent==='exercise-5.mp4')
+  assert.equal(await page.locator('#video-playlist').getAttribute('aria-busy'),null)
+  assert.equal(await page.evaluate(()=>fixture.calls.get_app_config),2)
+  assert.equal(await page.locator('.playlist-item.is-next').count(),1)
+})

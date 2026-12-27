@@ -40,7 +40,11 @@ fn allowed(file: &Path, grant: &Path) -> bool {
     }
 }
 
-pub(super) fn serve(request: &Request<Vec<u8>>, grant: &Path) -> Response<Vec<u8>> {
+pub(super) fn serve_scoped(
+    request: &Request<Vec<u8>>,
+    grant: &Path,
+    only: Option<&Path>,
+) -> Response<Vec<u8>> {
     let fail = |code| Response::builder().status(code).body(Vec::new()).unwrap();
     if request.method() != Method::GET && request.method() != Method::HEAD {
         return fail(405);
@@ -52,7 +56,7 @@ pub(super) fn serve(request: &Request<Vec<u8>>, grant: &Path) -> Response<Vec<u8
         return fail(400);
     };
     let path = Path::new(decoded.as_ref());
-    if !allowed(path, grant) {
+    if only.is_some_and(|current| path != current) || !allowed(path, grant) {
         return fail(403);
     }
     let Ok(mut file) = fs::File::open(path) else {
@@ -116,6 +120,10 @@ mod tests {
     use super::*;
     use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 
+    fn serve(request: &Request<Vec<u8>>, grant: &Path) -> Response<Vec<u8>> {
+        serve_scoped(request, grant, None)
+    }
+
     fn request(path: &Path) -> Request<Vec<u8>> {
         Request::builder()
             .uri(format!(
@@ -169,6 +177,14 @@ mod tests {
         assert_eq!(serve(&request(&other), &first).status(), 403);
         assert_eq!(serve(&request(&first), dir.path()).status(), 206);
         assert_eq!(serve(&request(&other), dir.path()).status(), 206);
+        assert_eq!(
+            serve_scoped(&request(&first), dir.path(), Some(&first)).status(),
+            206
+        );
+        assert_eq!(
+            serve_scoped(&request(&other), dir.path(), Some(&first)).status(),
+            403
+        );
         for path in [&text, &nested] {
             assert_eq!(serve(&request(path), dir.path()).status(), 403);
         }
