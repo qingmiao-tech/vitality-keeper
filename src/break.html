@@ -668,7 +668,7 @@
 
             if (nextState.videoPath) {
                 if (videoPathChanged) {
-                    const assetUrl = convertFileSrc(nextState.videoPath)
+                    const assetUrl = convertFileSrc(nextState.videoPath, 'vkmedia')
                     videoElement.dataset.videoPath = nextState.videoPath
                     videoElement.src = assetUrl
                     armVideoLoadTimeout(videoElement, nextState.videoPath)

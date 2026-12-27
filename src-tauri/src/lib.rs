@@ -1,15 +1,22 @@
+#[cfg(feature = "diagnostics")]
+mod diagnostics;
+mod library;
+mod media_protocol;
 mod reminders;
+mod settings;
+#[cfg(test)]
+use library::resolve_playable_videos_from;
+use library::VideoLibrarySnapshot;
 
 use reminders::{Clock, FocusTimer, QuietHours, Reminders, Tick, TimerStatus};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use settings::{ConfigChange, SettingsFile};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
-use tauri_plugin_store::StoreExt;
 use tauri_plugin_updater::UpdaterExt;
 
 const APP_CONFIG_STORE_PATH: &str = "settings.json";
@@ -115,6 +122,10 @@ fn sync_autostart_state<R: tauri::Runtime>(
     use tauri_plugin_autostart::ManagerExt;
 
     let manager = app.autolaunch();
+    // A test binary must never replace the installed startup entry.
+    if cfg!(debug_assertions) || app.config().identifier != WINDOWS_APP_USER_MODEL_ID {
+        return manager.is_enabled().map_err(|error| error.to_string());
+    }
     if enabled {
         manager.enable().map_err(|error| error.to_string())?;
     } else {
@@ -124,9 +135,13 @@ fn sync_autostart_state<R: tauri::Runtime>(
     manager.is_enabled().map_err(|error| error.to_string())
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 struct AppConfig {
+    #[serde(skip_deserializing)]
+    revision: u64,
+    #[serde(skip_deserializing)]
+    queue_revision: u64,
     strict_mode: bool,
     fullscreen: bool,
     fullscreen_fit_mode: String,
@@ -150,6 +165,8 @@ struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            revision: 0,
+            queue_revision: 0,
             strict_mode: false,
             fullscreen: true,
             fullscreen_fit_mode: "cover".to_string(),
@@ -390,7 +407,32 @@ fn tray_quit_label(config: &AppConfig) -> &'static str {
 struct TimerState(Mutex<FocusTimer>);
 
 struct AppConfigState {
-    current: Mutex<AppConfig>,
+    current: Mutex<std::sync::Arc<AppConfig>>,
+    // Serialize writers only. Reads, tray callbacks and playback never wait for disk I/O.
+    writer: Mutex<()>,
+    file: SettingsFile,
+}
+
+impl AppConfigState {
+    fn snapshot(&self) -> std::sync::Arc<AppConfig> {
+        self.current.lock().unwrap().clone()
+    }
+}
+
+fn main_only(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("settings.denied".into())
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|_| "system.taskFailed".to_string())?
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -653,6 +695,8 @@ struct BreakMediaStateStore {
 struct RuntimeInfo {
     version: String,
     dnd_supported: bool,
+    idle_supported: bool,
+    settings_protected: bool,
     reset_cycle_shortcut_registered: bool,
     reset_cycle_shortcut: String,
 }
@@ -859,17 +903,17 @@ fn begin_break_session(
             return Ok(());
         }
         if config.next_video_path != next_config.next_video_path {
-            let mut current = app
-                .state::<AppConfigState>()
-                .current
-                .lock()
-                .unwrap()
-                .clone();
-            if current.next_video_path == config.next_video_path
-                && !classify_app_config_changes(&config, &current, false).video_queue
-            {
-                current.next_video_path = next_config.next_video_path;
-                replace_runtime_config(app, current, false)?;
+            let result = commit_change(
+                app,
+                ConfigChange::Advance {
+                    expected: config.queue_revision,
+                    path: next_config.next_video_path,
+                },
+            );
+            if let Err(error) = result {
+                if error != "media.staleQueue" {
+                    let _ = app.emit_to("main", "runtime-warning", error);
+                }
             }
         }
         app.emit("break-media-state-changed", break_media_state)
@@ -908,7 +952,7 @@ fn start_break_now(app: &tauri::AppHandle) -> Result<(), String> {
         .lock()
         .unwrap()
         .clone();
-    begin_break_session(app, config, false)?;
+    begin_break_session(app, (*config).clone(), false)?;
     reset_work_timer(app);
     Ok(())
 }
@@ -1001,6 +1045,12 @@ fn apply_reset_cycle_shortcut_registration(
     next_shortcut: &str,
 ) -> Result<bool, String> {
     let normalized = normalize_reset_cycle_shortcut(next_shortcut)?;
+    if app
+        .try_state::<tauri_plugin_global_shortcut::GlobalShortcut<tauri::Wry>>()
+        .is_none()
+    {
+        return Err("system.shortcutUnavailable".into());
+    }
     let shortcut_state = app.state::<ShortcutRegistrationState>();
     let previous_shortcut = shortcut_state
         .current_reset_cycle_shortcut
@@ -1054,154 +1104,94 @@ fn apply_reset_cycle_shortcut_registration(
     }
 }
 
-fn load_or_init_app_config(app: &tauri::AppHandle) -> Result<AppConfig, String> {
-    let store = app
-        .store(APP_CONFIG_STORE_PATH)
-        .map_err(|error| error.to_string())?;
-
-    let loaded_config = match store.get(APP_CONFIG_KEY) {
-        Some(value) => serde_json::from_value::<AppConfig>(value)
-            .map_err(|error| error.to_string())?
-            .normalized(),
-        None => AppConfig::default(),
-    };
-
-    store.set(
-        APP_CONFIG_KEY,
-        serde_json::to_value(&loaded_config).map_err(|error| error.to_string())?,
-    );
-    store.save().map_err(|error| error.to_string())?;
-
-    Ok(loaded_config)
-}
-
-fn persist_app_config(app: &tauri::AppHandle, config: &AppConfig) -> Result<(), String> {
-    let store = app
-        .store(APP_CONFIG_STORE_PATH)
-        .map_err(|error| error.to_string())?;
-
-    store.set(
-        APP_CONFIG_KEY,
-        serde_json::to_value(config).map_err(|error| error.to_string())?,
-    );
-    store.save().map_err(|error| error.to_string())
-}
-
-fn replace_runtime_config(
-    app: &tauri::AppHandle,
-    config: AppConfig,
-    reset_timer: bool,
-) -> Result<AppConfig, String> {
-    let mut normalized = config.normalized();
+fn commit_change(app: &tauri::AppHandle, change: ConfigChange) -> Result<AppConfig, String> {
     let state = app.state::<AppConfigState>();
-    let previous = state.current.lock().unwrap().clone();
-    let changes = classify_app_config_changes(&previous, &normalized, reset_timer);
-
-    if changes.autostart {
-        if let Ok(registered) = sync_autostart_state(app, normalized.autostart_enabled) {
-            normalized.autostart_enabled = registered;
+    let writer = state.writer.lock().map_err(|_| "settings.writeFailed")?;
+    if state.file.protected() {
+        return Err("settings.protected".into());
+    }
+    let previous = state.snapshot();
+    let next = change.apply(&previous)?;
+    if next == *previous {
+        return Ok(next);
+    }
+    let changes = classify_app_config_changes(&previous, &next, false);
+    let reminders = app.state::<TimerState>().0.lock().unwrap().reminders;
+    let old_startup = if changes.autostart {
+        Some(read_autostart(app)?)
+    } else {
+        None
+    };
+    let old_shortcut_registered = *app
+        .state::<ShortcutRegistrationState>()
+        .reset_cycle_registered
+        .lock()
+        .unwrap();
+    let mut shortcut_applied = false;
+    let result = (|| {
+        if changes.shortcut {
+            apply_reset_cycle_shortcut_registration(app, &next.reset_cycle_shortcut)?;
+            shortcut_applied = true;
         }
+        if changes.autostart
+            && sync_autostart_state(app, next.autostart_enabled)? != next.autostart_enabled
+        {
+            return Err("settings.startupFailed".to_string());
+        }
+        state.file.save(&next, reminders)
+    })();
+    if let Err(reason) = result {
+        let mut restored = true;
+        if let Some(enabled) = old_startup {
+            restored &= sync_autostart_state(app, enabled) == Ok(enabled);
+        }
+        if shortcut_applied {
+            if old_shortcut_registered {
+                restored &=
+                    apply_reset_cycle_shortcut_registration(app, &previous.reset_cycle_shortcut)
+                        == Ok(true);
+            } else {
+                let removed = app
+                    .global_shortcut()
+                    .unregister(next.reset_cycle_shortcut.as_str())
+                    .is_ok();
+                let registration = app.state::<ShortcutRegistrationState>();
+                *registration.reset_cycle_registered.lock().unwrap() = !removed;
+                if removed {
+                    *registration.current_reset_cycle_shortcut.lock().unwrap() =
+                        previous.reset_cycle_shortcut.clone();
+                }
+                restored &= removed;
+            }
+        }
+        return Err(if restored {
+            reason
+        } else {
+            "settings.rollbackFailed".into()
+        });
     }
-
-    if changes.shortcut {
-        let shortcut_state = app.state::<ShortcutRegistrationState>();
-        apply_reset_cycle_shortcut_registration(app, &normalized.reset_cycle_shortcut)?;
-        normalized.reset_cycle_shortcut = shortcut_state
-            .current_reset_cycle_shortcut
-            .lock()
-            .unwrap()
-            .clone();
-    }
-
-    if changes.video_queue {
-        normalize_next_video_path(&mut normalized);
-    }
-    persist_app_config(app, &normalized)?;
     if changes.timer {
-        sync_timer_state(app, &normalized, reset_timer);
+        sync_timer_state(app, &next, false);
     }
-
-    *state.current.lock().unwrap() = normalized.clone();
-
-    Ok(normalized)
-}
-
-fn resolve_playable_videos(config: &AppConfig) -> Vec<String> {
-    if config.video_source.is_empty() {
-        return Vec::new();
+    *state.current.lock().unwrap() = std::sync::Arc::new(next.clone());
+    drop(writer);
+    if previous.queue_revision != next.queue_revision {
+        let _ = app.emit_to(
+            "main",
+            "queue-changed",
+            serde_json::json!({
+                "queueRevision":next.queue_revision, "revision":next.revision,
+                "nextVideoPath":next.next_video_path, "libraryChanged":changes.video_queue
+            }),
+        );
     }
-
-    let videos = get_video_list(config.video_source.clone());
-    resolve_playable_videos_from(config, &videos)
-}
-
-fn resolve_playable_videos_from(config: &AppConfig, videos: &[String]) -> Vec<String> {
-    if videos.is_empty() {
-        return Vec::new();
-    }
-
-    let disabled_videos: HashSet<&str> =
-        config.disabled_videos.iter().map(String::as_str).collect();
-    let mut enabled_videos: Vec<String> = videos
-        .iter()
-        .filter(|path| !disabled_videos.contains(path.as_str()))
-        .cloned()
-        .collect();
-
-    if enabled_videos.is_empty() {
-        enabled_videos = videos.to_vec();
-    }
-
-    let custom_order: HashMap<&str, usize> = config
-        .custom_video_order
-        .iter()
-        .enumerate()
-        .map(|(index, path)| (path.as_str(), index))
-        .collect();
-
-    enabled_videos.sort_by(|left, right| {
-        let left_index = custom_order
-            .get(left.as_str())
-            .copied()
-            .unwrap_or(usize::MAX);
-        let right_index = custom_order
-            .get(right.as_str())
-            .copied()
-            .unwrap_or(usize::MAX);
-
-        left_index.cmp(&right_index).then_with(|| left.cmp(right))
-    });
-
-    enabled_videos
-}
-
-fn normalize_next_video_path(config: &mut AppConfig) {
-    let videos = resolve_playable_videos(config);
-    if videos.is_empty() {
-        config.next_video_path.clear();
-        return;
-    }
-
-    if !videos.iter().any(|path| path == &config.next_video_path) {
-        config.next_video_path = videos[0].clone();
-    }
+    Ok(next)
 }
 
 fn select_break_video(config: &mut AppConfig) -> String {
-    let videos = resolve_playable_videos(config);
-    if videos.is_empty() {
-        config.next_video_path.clear();
-        return String::new();
-    }
-
-    let current_index = videos
-        .iter()
-        .position(|path| path == &config.next_video_path)
-        .unwrap_or(0);
-    let selected = videos[current_index].clone();
-    let next_index = (current_index + 1) % videos.len();
-    config.next_video_path = videos[next_index].clone();
-    selected
+    let snapshot = VideoLibrarySnapshot::scan(config);
+    config.next_video_path = snapshot.successor();
+    snapshot.next_video_path
 }
 
 fn build_break_media_state(
@@ -1285,106 +1275,150 @@ fn change_reminders(
     app: &tauri::AppHandle,
     change: impl FnOnce(&mut Reminders, Clock) -> Result<(), String>,
 ) -> Result<TimerStatus, String> {
-    let store = app
-        .store(APP_CONFIG_STORE_PATH)
-        .map_err(|e| e.to_string())?;
+    let config = app.state::<AppConfigState>();
+    let writer = config.writer.lock().map_err(|_| "settings.writeFailed")?;
     let state = app.state::<TimerState>();
-    let mut timer = state.0.lock().unwrap();
-    let now = Clock::now();
-    let mut next = timer.reminders;
-    change(&mut next, now)?;
-    store.set(REMINDERS_KEY, serde_json::json!(next));
-    if let Err(error) = store.save() {
-        store.set(REMINDERS_KEY, serde_json::json!(timer.reminders));
-        return Err(error.to_string());
-    }
-    timer.apply_reminders(next, now);
-    let status = timer.status(now);
-    drop(timer);
+    let mut next = state.0.lock().unwrap().reminders;
+    change(&mut next, Clock::now())?;
+    config.file.save(&config.snapshot(), next)?;
+    let status = {
+        let mut timer = state.0.lock().unwrap();
+        let now = Clock::now();
+        timer.apply_reminders(next, now);
+        timer.status(now)
+    };
+    drop(writer);
     emit_dashboard_timer_tick(app, status);
     Ok(status)
 }
 
 #[tauri::command]
-fn set_away(app: tauri::AppHandle, hours: u8) -> Result<TimerStatus, String> {
-    change_reminders(&app, |settings, now| settings.set_away(hours, now))
+async fn set_away(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    hours: u8,
+) -> Result<TimerStatus, String> {
+    main_only(&window)?;
+    blocking(move || change_reminders(&app, |settings, now| settings.set_away(hours, now))).await
 }
 
 #[tauri::command]
-fn set_quiet_hours(app: tauri::AppHandle, quiet_hours: QuietHours) -> Result<TimerStatus, String> {
+async fn set_quiet_hours(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    quiet_hours: QuietHours,
+) -> Result<TimerStatus, String> {
+    main_only(&window)?;
     if !quiet_hours.valid() {
-        return Err("Invalid quiet hours".into());
+        return Err("quiet.invalid".into());
     }
-    change_reminders(&app, |settings, _| {
-        settings.quiet_hours = quiet_hours;
-        Ok(())
+    blocking(move || {
+        change_reminders(&app, |settings, _| {
+            settings.quiet_hours = quiet_hours;
+            Ok(())
+        })
     })
+    .await
 }
 
 #[tauri::command]
 fn get_app_config(state: tauri::State<AppConfigState>) -> AppConfig {
-    state.current.lock().unwrap().clone()
+    (*state.snapshot()).clone()
 }
 
 #[tauri::command]
-fn update_app_config(app: tauri::AppHandle, config: AppConfig) -> Result<AppConfig, String> {
-    replace_runtime_config(&app, config, false)
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct VideoLibrarySnapshot {
-    videos: Vec<String>,
-    next_video_path: String,
-    playable_videos: Vec<String>,
-}
-
-#[tauri::command]
-fn get_video_library_snapshot(state: tauri::State<AppConfigState>) -> VideoLibrarySnapshot {
-    let config = state.current.lock().unwrap().clone().normalized();
-    let videos = get_video_list(config.video_source.clone());
-    let playable_videos = resolve_playable_videos_from(&config, &videos);
-    let next_video_path = if playable_videos
-        .iter()
-        .any(|path| path == &config.next_video_path)
-    {
-        config.next_video_path
-    } else {
-        playable_videos.first().cloned().unwrap_or_default()
-    };
-
-    VideoLibrarySnapshot {
-        videos,
-        next_video_path,
-        playable_videos,
-    }
+async fn update_app_config(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    config: serde_json::Value,
+    queue_revision: Option<u64>,
+) -> Result<AppConfig, String> {
+    main_only(&window)?;
+    blocking(move || {
+        commit_change(
+            &app,
+            ConfigChange::Patch {
+                values: config,
+                expected: queue_revision,
+            },
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_next_video_path(app: tauri::AppHandle, video_path: String) -> Result<AppConfig, String> {
-    let state = app.state::<AppConfigState>();
-    let mut config = state.current.lock().unwrap().clone();
-    let playable_videos = resolve_playable_videos(&config);
-    if !playable_videos.iter().any(|path| path == &video_path) {
-        return Err(if is_english(&config) {
-            "The selected video is unavailable or disabled.".to_string()
-        } else if is_arabic(&config) {
-            "الفيديو المحدد غير متاح أو غير مفعّل.".to_string()
+async fn get_video_library_snapshot(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<VideoLibrarySnapshot, String> {
+    main_only(&window)?;
+    let config = app.state::<AppConfigState>().snapshot();
+    blocking(move || Ok(VideoLibrarySnapshot::scan(&config))).await
+}
+
+#[tauri::command]
+async fn set_next_video_path(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    video_path: String,
+    queue_revision: u64,
+) -> Result<AppConfig, String> {
+    main_only(&window)?;
+    blocking(move || {
+        commit_change(
+            &app,
+            ConfigChange::Choose {
+                path: video_path,
+                expected: queue_revision,
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+async fn select_video_source(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    directory: bool,
+) -> Result<Option<AppConfig>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    main_only(&window)?;
+    blocking(move || {
+        let dialog = app.dialog().file().set_parent(&window);
+        let selected = if directory {
+            dialog.blocking_pick_folder()
         } else {
-            "所选视频不可用或已停用。".to_string()
-        });
-    }
-    config.next_video_path = video_path;
-    replace_runtime_config(&app, config, false)
+            dialog
+                .add_filter("Video", &["mp4", "webm"])
+                .blocking_pick_file()
+        };
+        let Some(file) = selected else {
+            return Ok(None);
+        };
+        let path = file.into_path().map_err(|_| "media.unavailable")?;
+        if !path.is_absolute() || (!directory && !library::is_video(&path)) {
+            return Err("media.unavailable".into());
+        }
+        let path = path
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "media.unavailable")?;
+        commit_change(&app, ConfigChange::Source { path }).map(Some)
+    })
+    .await
+}
+
+fn read_autostart(app: &tauri::AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|_| "settings.startupFailed".into())
 }
 
 #[tauri::command]
 fn get_autostart_enabled(app: tauri::AppHandle) -> Result<bool, String> {
-    use tauri_plugin_autostart::ManagerExt;
-
-    app.autolaunch()
-        .is_enabled()
-        .map_err(|error| error.to_string())
+    read_autostart(&app)
 }
 
 #[tauri::command]
@@ -1399,6 +1433,8 @@ fn get_runtime_info(app: tauri::AppHandle) -> RuntimeInfo {
     RuntimeInfo {
         version: app.package_info().version.to_string(),
         dnd_supported: cfg!(windows),
+        idle_supported: cfg!(windows),
+        settings_protected: app.state::<AppConfigState>().file.protected(),
         reset_cycle_shortcut_registered,
         reset_cycle_shortcut,
     }
@@ -1564,82 +1600,80 @@ fn reset_break_cycle(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn update_timer_settings(
+async fn update_timer_settings(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     work_mins: u64,
     break_mins: u64,
 ) -> Result<AppConfig, String> {
-    let state = app.state::<AppConfigState>();
-    let mut config = state.current.lock().unwrap().clone();
-    config.work_minutes = work_mins;
-    config.break_minutes = break_mins;
-    drop(state);
+    update_app_config(
+        window,
+        app,
+        serde_json::json!({"workMinutes":work_mins,"breakMinutes":break_mins}),
+        None,
+    )
+    .await
+}
 
-    replace_runtime_config(&app, config, false)
+fn selected_source(
+    state: &AppConfigState,
+    path: &str,
+) -> Result<std::sync::Arc<AppConfig>, String> {
+    let config = state.snapshot();
+    if config.video_source != path {
+        return Err("media.staleQueue".into());
+    }
+    Ok(config)
 }
 
 #[tauri::command]
-fn get_video_list(source_path: String) -> Vec<String> {
-    use std::fs;
-    use std::path::Path;
-
-    if source_path.trim().is_empty() {
-        return Vec::new();
-    }
-
-    let path = Path::new(&source_path);
-    let mut videos = Vec::new();
-
-    if path.is_file() {
-        if let Some(path_str) = path.to_str() {
-            let lower = path_str.to_ascii_lowercase();
-            if lower.ends_with(".mp4") || lower.ends_with(".webm") {
-                videos.push(path_str.to_string());
-            }
-        }
-    } else if path.is_dir() {
-        if let Ok(entries) = fs::read_dir(path) {
-            for entry in entries.flatten() {
-                if let Some(path_str) = entry.path().to_str() {
-                    let lower = path_str.to_ascii_lowercase();
-                    if lower.ends_with(".mp4") || lower.ends_with(".webm") {
-                        videos.push(path_str.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    videos.sort();
-    videos
+async fn get_video_list(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppConfigState>,
+    source_path: String,
+) -> Result<Vec<String>, String> {
+    main_only(&window)?;
+    let config = selected_source(&state, &source_path)?;
+    blocking(move || Ok(VideoLibrarySnapshot::scan(&config).videos)).await
 }
 
 #[tauri::command]
-fn get_random_video(source_path: String) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let videos = get_video_list(source_path);
-    if videos.is_empty() {
-        return String::new();
-    }
-
-    let seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as usize;
-    videos[seed % videos.len()].clone()
+async fn get_random_video(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppConfigState>,
+    source_path: String,
+) -> Result<String, String> {
+    main_only(&window)?;
+    let config = selected_source(&state, &source_path)?;
+    blocking(move || {
+        let videos = VideoLibrarySnapshot::scan(&config).playable_videos;
+        Ok(videos
+            .get(current_unix_ms() as usize % videos.len().max(1))
+            .cloned()
+            .unwrap_or_default())
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_video_count(source_path: String) -> usize {
-    get_video_list(source_path).len()
+async fn get_video_count(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppConfigState>,
+    source_path: String,
+) -> Result<usize, String> {
+    main_only(&window)?;
+    selected_source(&state, &source_path)?;
+    blocking(move || Ok(library::count(&source_path))).await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     apply_windows_app_identity();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(feature = "diagnostics")]
+    let builder = diagnostics::install(builder);
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             apply_windows_app_identity();
             if let Some(window) = app.get_webview_window("main") {
@@ -1654,12 +1688,32 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_store::Builder::default().build())
-        .manage(AppConfigState {
-            current: Mutex::new(AppConfig::default()),
+        .register_asynchronous_uri_scheme_protocol("vkmedia", |context, request, responder| {
+            let app = context.app_handle().clone();
+            let caller = context.webview_label().to_owned();
+            tauri::async_runtime::spawn_blocking(move || {
+                let grant = if caller == "main" {
+                    app.state::<AppConfigState>()
+                        .snapshot()
+                        .video_source
+                        .clone()
+                } else if caller.starts_with("break_window_") {
+                    app.state::<BreakMediaStateStore>()
+                        .current
+                        .lock()
+                        .unwrap()
+                        .video_path
+                        .clone()
+                } else {
+                    String::new()
+                };
+                responder.respond(media_protocol::serve(
+                    &request,
+                    std::path::Path::new(&grant),
+                ));
+            });
         })
+        .plugin(tauri_plugin_dialog::init())
         .manage(ShortcutRegistrationState {
             reset_cycle_registered: Mutex::new(false),
             current_reset_cycle_shortcut: Mutex::new(DEFAULT_RESET_CYCLE_SHORTCUT.to_string()),
@@ -1675,13 +1729,16 @@ pub fn run() {
         })
         .setup(|app| {
             let app_handle = app.handle().clone();
-            let initial_config = load_or_init_app_config(&app_handle)?;
-            let reminders = app_handle
-                .store(APP_CONFIG_STORE_PATH)?
-                .get(REMINDERS_KEY)
-                .and_then(|value| serde_json::from_value::<Reminders>(value).ok())
-                .filter(|settings| settings.quiet_hours.valid())
-                .unwrap_or_default();
+            let path = app.path().app_data_dir()?.join(APP_CONFIG_STORE_PATH);
+            let (file, initial_config, reminders) = SettingsFile::load(path);
+            #[cfg(feature = "diagnostics")]
+            let initial_config = diagnostics::isolate(&app_handle, initial_config)?;
+            let protected = file.protected();
+            app.manage(AppConfigState {
+                current: Mutex::new(std::sync::Arc::new(initial_config.clone())),
+                writer: Mutex::new(()),
+                file,
+            });
             app.manage(TimerState(Mutex::new(FocusTimer::new(
                 initial_config.work_minutes,
                 reminders,
@@ -1723,7 +1780,7 @@ pub fn run() {
                 *shortcut_state.current_reset_cycle_shortcut.lock().unwrap() =
                     initial_config.reset_cycle_shortcut.clone();
 
-                if plugin_loaded {
+                if plugin_loaded && !cfg!(feature = "diagnostics") && !protected {
                     if let Err(error) = apply_reset_cycle_shortcut_registration(
                         &app_handle,
                         &initial_config.reset_cycle_shortcut,
@@ -1736,11 +1793,13 @@ pub fn run() {
                 }
             }
 
-            {
-                let config_state = app_handle.state::<AppConfigState>();
-                *config_state.current.lock().unwrap() = initial_config.clone();
+            if !protected {
+                if let Err(error) =
+                    sync_autostart_state(&app_handle, initial_config.autostart_enabled)
+                {
+                    eprintln!("Startup registration failed: {error}");
+                }
             }
-            let _ = sync_autostart_state(&app_handle, initial_config.autostart_enabled);
 
             use tauri::menu::PredefinedMenuItem;
 
@@ -1871,9 +1930,14 @@ pub fn run() {
                     }
                     id if id.starts_with("away_") => {
                         if let Ok(hours) = id[5..].parse() {
-                            if let Err(error) = set_away(app.clone(), hours) {
-                                eprintln!("更新外出时间失败：{error}");
-                            }
+                            let app = app.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                if let Err(error) = change_reminders(&app, |settings, now| {
+                                    settings.set_away(hours, now)
+                                }) {
+                                    let _ = app.emit_to("main", "runtime-warning", error);
+                                }
+                            });
                         }
                     }
                     "postpone_3" => {
@@ -1937,7 +2001,9 @@ pub fn run() {
                     };
                     match tick {
                         Tick::StartBreak => {
-                            if let Err(error) = begin_break_session(&handle, config.clone(), true) {
+                            if let Err(error) =
+                                begin_break_session(&handle, (*config).clone(), true)
+                            {
                                 eprintln!("自动开始休息失败：{error}");
                             }
                         }
@@ -2033,6 +2099,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(feature = "diagnostics")]
+            diagnostics::audit_checkpoint,
             get_timer_status,
             set_away,
             set_quiet_hours,
@@ -2040,6 +2108,7 @@ pub fn run() {
             update_app_config,
             get_video_library_snapshot,
             set_next_video_path,
+            select_video_source,
             get_autostart_enabled,
             get_runtime_info,
             check_for_updates,
@@ -2205,6 +2274,16 @@ mod tests {
                 video_queue: false,
             }
         );
+    }
+
+    #[test]
+    fn disabling_every_video_preserves_a_break_without_reenabling_files() {
+        let files = vec!["a.mp4".into(), "b.webm".into()];
+        let config = AppConfig {
+            disabled_videos: files.clone(),
+            ..AppConfig::default()
+        };
+        assert!(resolve_playable_videos_from(&config, &files).is_empty());
     }
 
     #[test]
