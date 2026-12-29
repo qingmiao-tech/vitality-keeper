@@ -1215,7 +1215,9 @@
             const key = String(error)
             const text = t(key)
             document.getElementById('notice-text').textContent = text === key ? t('system.taskFailed') : text
-            document.getElementById('app-notice').hidden = false
+            const notice = document.getElementById('app-notice')
+            notice.dataset.key = key
+            notice.hidden = false
         }
 
         document.getElementById('dismiss-notice').addEventListener('click', () => {
@@ -1781,7 +1783,13 @@
                 updateVisibility()
             })
             await listen('break-opening', ({ payload }) => {
-                document.getElementById('launch-status').textContent = payload.total ? t('home.opening', payload) : ''
+                const status = document.getElementById('launch-status')
+                const next = payload.total ? t('home.opening', payload) : ''
+                if (status.textContent !== next) status.textContent = next
+                const notice = document.getElementById('app-notice')
+                if (!payload.total && ['home.incomplete','home.failedDisplay'].includes(notice.dataset.key)) {
+                    notice.hidden = true
+                }
             })
             currentConfig = await configApi.loadConfig()
             orderSystemSections()

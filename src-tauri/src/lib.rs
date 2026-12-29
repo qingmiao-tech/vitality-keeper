@@ -523,8 +523,18 @@ async fn apply_break_media_intent_command(
         let before = s.media.ready_screens;
         let now = Clock::now().mono_ms;
         #[cfg(feature = "diagnostics")]
-        if matches!(request.action, session::Action::Ready { .. }) {
-            diagnostics::trace("ready-request", id);
+        match &request.action {
+            session::Action::Ready { .. } => diagnostics::trace("ready-request", id),
+            session::Action::Failed { reason } => diagnostics::trace(
+                match reason.as_str() {
+                    "stall" => "media-stalled",
+                    "firstFrame" => "no-frame",
+                    "metadata" => "no-metadata",
+                    _ => "decode-failed",
+                },
+                id,
+            ),
+            _ => {}
         }
         let result = s.apply(window.label(), request, now);
         let snapshot = s.snapshot(now);
@@ -537,11 +547,7 @@ async fn apply_break_media_intent_command(
     if outcome.changed {
         break_windows::publish_to_peers(&app, &snapshot, Some(window.label()));
         if ready_changed || snapshot.completed {
-            if snapshot.ready_screens == snapshot.expected_screens || snapshot.completed {
-                break_windows::opening(&app, 0, 0);
-            } else {
-                break_windows::opening(&app, snapshot.ready_screens, snapshot.expected_screens);
-            }
+            break_windows::report_progress(&app, &snapshot);
             runtime.ready.notify_waiters();
             runtime.wake.notify_one();
         }

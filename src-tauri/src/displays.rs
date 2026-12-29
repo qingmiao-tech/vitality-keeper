@@ -55,7 +55,11 @@ impl Session {
             if let Some(slot) = self.roster.slots.get(monitor) {
                 let state = self.screens.get(&slot.label);
                 let age = now.saturating_sub(slot.created_ms);
-                let timed_out = state == Some(&ScreenState::Starting) && age >= 12_000;
+                // A new monitor attached after completion only renders the return
+                // panel. It has no video frame to report and must not be reopened.
+                let timed_out = state == Some(&ScreenState::Starting)
+                    && (!self.media.completed || !slot.shown)
+                    && age >= 12_000;
                 // A renderer can stop sending events entirely. Recover only a
                 // playing leader, never a deliberately paused or finished page.
                 let silent_leader = self.media.leader.as_deref() == Some(&slot.label)
@@ -74,7 +78,7 @@ impl Session {
                         let label = slot.label.clone();
                         // Stop reporting a permanently silent page as still opening.
                         // Keep the healthy displays and allow an explicit retry.
-                        self.lost(&label,now);
+                        self.lost(&label, now);
                         plan.close.push(label);
                     }
                     continue;
@@ -285,25 +289,77 @@ mod tests {
         assert_eq!(late.open[0].0, monitors[1]);
     }
     #[test]
-    fn a_never_acknowledged_output_becomes_unavailable_until_manual_retry(){
-        let mut s=session();
-        let outputs=[display(0),display(-1920)];
-        let initial=s.plan(&outputs,0,false);
-        let healthy=&initial.open[0].1;
+    fn a_never_acknowledged_output_becomes_unavailable_until_manual_retry() {
+        let mut s = session();
+        let outputs = [display(0), display(-1920)];
+        let initial = s.plan(&outputs, 0, false);
+        let healthy = &initial.open[0].1;
         s.shown(healthy);
-        s.apply(healthy,Intent{session_id:4,action:Action::Ready{position:0.,duration:60.}},10);
-        s.media.paused=true;
+        s.apply(
+            healthy,
+            Intent {
+                session_id: 4,
+                action: Action::Ready {
+                    position: 0.,
+                    duration: 60.,
+                },
+            },
+            10,
+        );
+        s.media.paused = true;
         for i in 1..=2 {
-            let retry=s.plan(&outputs,i*12_000,false);
-            assert_eq!(retry.open.len(),1);
-            assert_eq!(retry.open[0].0,outputs[1]);
+            let retry = s.plan(&outputs, i * 12_000, false);
+            assert_eq!(retry.open.len(), 1);
+            assert_eq!(retry.open[0].0, outputs[1]);
         }
-        let exhausted=s.plan(&outputs,36_000,false);
+        let exhausted = s.plan(&outputs, 36_000, false);
         assert!(exhausted.open.is_empty());
-        assert_eq!(exhausted.close.len(),1);
-        assert_eq!(s.screens.get(&exhausted.close[0]),Some(&ScreenState::Unavailable));
-        assert_eq!(s.media.leader.as_ref(),Some(healthy));
-        assert_eq!(s.media.ready_screens,1);
-        assert_eq!(s.plan(&outputs,36_001,true).open.len(),1);
+        assert_eq!(exhausted.close.len(), 1);
+        assert_eq!(
+            s.screens.get(&exhausted.close[0]),
+            Some(&ScreenState::Unavailable)
+        );
+        assert_eq!(s.media.leader.as_ref(), Some(healthy));
+        assert_eq!(s.media.ready_screens, 1);
+        assert_eq!(s.plan(&outputs, 36_001, true).open.len(), 1);
+    }
+    #[test]
+    fn a_newly_attached_completed_screen_never_restarts_the_player() {
+        let mut s = session();
+        let displays = [display(0), display(-1920)];
+        let initial = s.plan(&displays[..1], 0, false);
+        let owner = &initial.open[0].1;
+        s.shown(owner);
+        let ready = s.apply(
+            owner,
+            Intent {
+                session_id: 4,
+                action: Action::Ready {
+                    position: 0.,
+                    duration: 60.,
+                },
+            },
+            10,
+        );
+        assert!(ready.advance.is_some());
+        assert!(
+            s.apply(
+                owner,
+                Intent {
+                    session_id: 4,
+                    action: Action::Ended { position: 60. }
+                },
+                60_010
+            )
+            .changed
+        );
+        let extra = s.plan(&displays, 60_030, false);
+        assert_eq!(extra.open.len(), 1);
+        s.shown(&extra.open[0].1);
+        for now in [73_000, 90_000, 300_000] {
+            let keep = s.plan(&displays, now, false);
+            assert!(keep.open.is_empty() && keep.close.is_empty());
+            assert!(s.media.completed && s.selection.consumed);
+        }
     }
 }

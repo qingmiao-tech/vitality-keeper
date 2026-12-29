@@ -31,6 +31,9 @@
   let loading = false
   let lastPosition = 0
   let lastProgress = 0
+  let progressPending = false
+  let resumeTried = false
+  let restoreAt = null
   let recovering = false
   let blockedAudio = false
   let unavailable = false
@@ -91,6 +94,7 @@
 
   function renderTime() {
     if (!state) return
+    if (restoreAt != null && !state.completed && state.breakStrategy === 'video') return
     const frame = timeline(state, video, elapsed())
     text(time, clock(frame.seconds))
     const transform = 'scaleX(' + frame.fraction.toFixed(5) + ')'
@@ -120,6 +124,7 @@
   }
 
   function release() {
+    restoreAt = null
     sequence++
     stopTimers()
     video.muted = true
@@ -131,15 +136,25 @@
 
   async function send(action) {
     if (!state || closing || state.completed) return
+    const heartbeat = action.kind === 'progress'
+    if (heartbeat && (progressPending || action.loopIndex < state.loopIndex)) return
+    if (heartbeat) progressPending = true
     try {
-      if (action.kind === 'progress' && action.loopIndex < state.loopIndex) return
       const result = await invoke('apply_break_media_intent_command', {
         request: { sessionId: state.sessionId, action }
       })
-      apply(result)
+      // A delayed sample can be rejected without a revision bump. Rebase the
+      // clock from that command reply only, never from a replayed UI event.
+      if (heartbeat && !closing && !state.completed && result?.sessionId === state.sessionId &&
+          result.revision === state.revision && result.sampledAtMs > state.sampledAtMs) {
+        sampled = localSample(result.sampledAtMs, performance.now())
+        state = {...state, sampledAtMs:result.sampledAtMs, fixedRemainingMs:result.fixedRemainingMs}
+      } else apply(result)
       return result
     } catch (error) {
       if (!closing && String(error) !== 'break.expired') text(status, t('system.taskFailed'))
+    } finally {
+      if (heartbeat) progressPending = false
     }
   }
 
@@ -147,10 +162,40 @@
     clearTimeout(watch)
     watch = setTimeout(() => {
       if (state?.paused || state?.completed || !state?.videoPath || closing) return
-      const remaining = 12000 - (performance.now() - lastProgress)
-      if (reason === 'stall' && remaining > 1) {
-        watchLoad('stall', remaining)
-        return
+      if (reason === 'stall') {
+        if (deadlineReached) return
+        if (video.ended && state.breakStrategy === 'video') { reportEnded(); return }
+        // WebView2 can throttle timeupdate while the media clock still advances.
+        if (video.currentTime !== lastPosition) progress()
+        const idle = performance.now() - lastProgress
+        const remaining = 12000 - idle
+        if (remaining > 1) {
+          if (!resumeTried && !recovering && (buffered || video.paused)) {
+            if (idle < 3000) { watchLoad('stall', 3000 - idle); return }
+            resumeTried = true
+            // Recover a waiting pipeline at precisely its last position. Never
+            // change the source, advance the queue, or extend the stall deadline.
+            if (!video.seeking && !video.ended && video.readyState >= 1) {
+              try { video.currentTime = video.currentTime } catch { /* Keep the original timeout. */ }
+            }
+            if (video.paused) void play()
+            watchLoad('stall', Math.min(3000,remaining))
+            return
+          }
+          if (resumeTried && restoreAt == null && !recovering && idle >= 6000 && !video.ended) {
+            // A seek alone may leave the demuxer blocked. Re-open the same
+            // element once, muted, at its last good position. Ignore reset-to-0
+            // events and retain the original 12 s deadline and session identity.
+            restoreAt = lastPosition
+            sequence++
+            video.muted = true
+            video.load()
+            try { video.currentTime = restoreAt } catch { /* Retry on metadata. */ }
+            void play()
+          }
+          watchLoad('stall', remaining)
+          return
+        }
       }
       fail(reason)
     }, ms)
@@ -173,7 +218,7 @@
     activePlay = token
     recovering = false
     if (userGesture) blockedAudio = false
-    video.muted = !isLeader() || state.muted || blockedAudio
+    video.muted = restoreAt != null || !isLeader() || state.muted || blockedAudio
     try {
       await video.play()
     } catch (err) {
@@ -212,6 +257,7 @@
 
   function load() {
     unavailable = false
+    resumeTried = false
     recovering = false
     blockedAudio = false
     ready = false
@@ -227,7 +273,7 @@
   }
 
   function align(previous, next) {
-    if (!loading || !ready || video.seeking || !next.videoPath || next.completed) return
+    if (!loading || !ready || restoreAt != null || video.seeking || !next.videoPath || next.completed) return
     const sync = correction(previous, next, label, video, elapsed())
     if (!sync) return
     const error = Math.abs(sync.delta)
@@ -260,6 +306,7 @@
       video.pause()
       video.loop = false
       island.hidden = true
+      placeholder.hidden = true
       completion.classList.add('active')
       renderTime()
       describe()
@@ -294,7 +341,7 @@
       icon(fullButton, next.fullscreen ? 'minimize' : 'maximize', next.fullscreen ? 'break.leaveFullscreen' : 'break.toggleFullscreen', next.fullscreen)
       if (!isLeader() || next.muted) blockedAudio = false
       if (isLeader() && (prev?.leader !== label || next.paused !== prev?.paused)) localLoop = next.loopIndex
-      video.muted = !isLeader() || next.muted || blockedAudio
+      video.muted = restoreAt != null || !isLeader() || next.muted || blockedAudio
       if (isLeader()) video.playbackRate = 1
     }
     if (sourceChanged) {
@@ -318,6 +365,7 @@
     align(prev, next)
     if (next.videoPath && !sourceChanged && !next.paused && (prev.paused || (prev.leader !== label && isLeader() && video.paused && !recovering && !video.ended))) {
       lastProgress = performance.now()
+      resumeTried = false
       watchLoad('stall', 12000)
       void play()
     }
@@ -342,9 +390,17 @@
     if (!ready) return
     const now = performance.now()
     const position = video.currentTime
+    if (restoreAt != null) {
+      if (video.seeking || video.readyState < 2 || position + 0.005 < restoreAt || (!video.ended && position <= restoreAt + 0.005)) return
+      restoreAt = null
+      video.muted = !isLeader() || state.muted || blockedAudio
+      buffered = false
+      describe()
+    }
     const wrapped = video.loop && finiteDuration() > 0 && lastPosition > video.duration * 0.7 && position < video.duration * 0.3
-    if (lastPosition !== position) {
+    if (Math.abs(lastPosition - position) > 0.005) {
       lastProgress = now
+      resumeTried = false
       lastPosition = position
     }
     if (state.breakStrategy === 'video') renderTime()
@@ -367,7 +423,7 @@
       if (loading) release()
     } catch (error) {
       closing = false
-      video.muted = !isLeader() || state.muted || blockedAudio || state.completed
+      video.muted = restoreAt != null || !isLeader() || state.muted || blockedAudio || state.completed
       text(status, t(String(error)) === String(error) ? t('system.taskFailed') : t(String(error)))
     }
   }
@@ -406,7 +462,7 @@
       control('setMuted', {muted:!state.muted})
     })
     playButton.addEventListener('click', () => control('setPaused', {
-      paused: !state.paused, position: video.currentTime,
+      paused: !state.paused, position: restoreAt ?? video.currentTime,
       loopIndex: isLeader() ? localLoop : state.loopIndex, anchorRevision: state.anchorRevision
     }))
     fullButton.addEventListener('click', () => control('setFullscreen',{fullscreen:!state.fullscreen}))
@@ -416,6 +472,12 @@
     })
     vessel.addEventListener('click', toggleFullscreen)
     video.addEventListener('loadedmetadata', () => {
+      if (restoreAt != null && loading && !state.completed) {
+        if (Math.abs(video.currentTime - restoreAt) > 0.005 && !video.seeking) {
+          try { video.currentTime = restoreAt } catch { fail('stall') }
+        }
+        return
+      }
       if (loading && !ready && state.anchorRevision && !state.leader && state.currentTime > 0) {
         try { video.currentTime = state.currentTime } catch { buffered = true }
       }
@@ -429,7 +491,13 @@
     })
     video.addEventListener('error', () => { if (loading) fail('decode') })
     for (const event of ['waiting', 'stalled']) video.addEventListener(event, () => {
-      if (loading && !state.paused && !state.completed) { buffered = true; describe() }
+      if (!loading || state.paused || state.completed || closing) return
+      if (ready && !resumeTried && !buffered) {
+        if (Math.abs(video.currentTime - lastPosition) > 0.005) progress()
+        watchLoad('stall', Math.max(1, 3000 - (performance.now() - lastProgress)))
+      }
+      buffered = true
+      describe()
     })
     video.addEventListener('playing', () => {
       buffered = recovering = false

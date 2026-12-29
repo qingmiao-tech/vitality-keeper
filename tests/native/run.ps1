@@ -4,6 +4,8 @@ param(
     [ValidateSet('smoke','missing','files','cycles','complete','fixed','launch-failure','reset-during-open','cursor-delay','controls','single','double','refused','repeat')]
     [string]$Mode='smoke',
     [string]$TargetDir=(Join-Path $env:TEMP 'vitality-native-validation'),
+    [ValidatePattern('^[a-z-]+-[0-9]{8}-[0-9]{6}-[0-9]{3}$')]
+    [string]$ReuseTestProfile,
     [switch]$SkipBuild,
     [switch]$Offline,
     [int]$TimeoutSeconds=0
@@ -41,7 +43,18 @@ $resources=Join-Path $logs 'resources.csv'
 if (!$TimeoutSeconds) { $TimeoutSeconds=if ($Mode -eq 'complete') {10800} elseif ($Mode -eq 'cycles') {600} else {150} }
 # A previous WebView2 instance may still own its folder while shutting down.
 # Only the hidden child receives this override, never the user's installed app.
-$profilePath=Join-Path $logs 'webview-data'
+if ($ReuseTestProfile) {
+    $prior=Get-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "reports/$ReuseTestProfile")
+    $data=Get-Item -LiteralPath (Join-Path $prior.FullName 'webview-data')
+    if ($data.LinkType -or $prior.LinkType -or !(Test-Path -LiteralPath (Join-Path $prior.FullName 'qa.log'))) {
+        throw 'Only an existing, non-linked native QA directory is allowed'
+    }
+    $active=Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like "*$ReuseTestProfile*" }
+    if ($active) {throw 'The requested diagnostic profile is still in use'}
+    $profilePath=$data.FullName
+} else {
+    $profilePath=Join-Path $logs 'webview-data'
+}
 $overrides=@{ WEBVIEW2_USER_DATA_FOLDER=$profilePath }
 if (!(Get-Command Start-Process).Parameters.ContainsKey('Environment')) {throw 'Use PowerShell 7.4 or later for isolated desktop checks'}
 $p=Start-Process -FilePath $binary -WindowStyle Hidden -WorkingDirectory $root -PassThru -RedirectStandardOutput $out -RedirectStandardError $err -Environment $overrides

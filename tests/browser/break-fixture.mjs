@@ -15,7 +15,7 @@ export async function openBreak(browser, options = {}) {
   const page = await browser.newPage({ viewport: { width, height } })
   page.setDefaultTimeout(5500)
   await page.addInitScript(({ url, language = 'zh-CN', label = 'left', strategy = 'video', paused = false,
-    muted = false, leader = null, reject = 0, source = true, fixed = 300000, strict = false, holdFrame = false, holdRecovery = false }) => {
+    muted = false, leader = null, reject = 0, source = true, fixed = 300000, strict = false, holdFrame = false, holdRecovery = false, virtualClock = false }) => {
     const config = { language, autoCheckUpdatesEnabled:false, autostartEnabled:false }
     const state = { sessionId:13, revision:1, leader, readyScreens:0, expectedScreens:2, paused, muted,
       fullscreen:true, fullscreenFitMode:'contain', strict, canPostpone:!strict, completed:false,
@@ -23,6 +23,18 @@ export async function openBreak(browser, options = {}) {
       videoPath:source ? 'video.mp4' : '', reason:source ? null : 'media.allDisabled',
       currentTime:0, anchorRevision:0, anchorMs:0, sampledAtMs:0, controlRevision:0, loopIndex:0 }
     const test = window.fixture = { state, handlers:{}, failures:[], actions:[], seeks:0, plays:0, closed:0, calls:[], sources:0 }
+    if (virtualClock) {
+      test.now=100
+      Object.defineProperty(performance,'now',{value:()=>test.now})
+      const schedule=window.setTimeout.bind(window)
+      window.setTimeout=(callback,ms,...args)=>{
+        if ([3000,6000,9000,12000].includes(ms)) {test.watchdog=callback;return 0}
+        return schedule(callback,ms,...args)
+      }
+      document.addEventListener('timeupdate',event=>{
+        if(event.isTrusted) event.stopImmediatePropagation()
+      },true)
+    }
     if (holdFrame) HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
       test.present = () => callback(performance.now(), {mediaTime:this.currentTime})
       return 1
@@ -69,7 +81,11 @@ export async function openBreak(browser, options = {}) {
           case 'setPaused': return test.change({paused:action.paused, currentTime:action.position,
             anchorRevision:state.anchorRevision+1}, true)
           case 'ended': case 'checkDeadline': return test.change({completed:true,paused:true,fixedRemainingMs:0},true)
-          case 'progress': return test.change({ currentTime:action.position, anchorRevision:state.anchorRevision+1 })
+          case 'progress':
+            if(test.deferProgress) return new Promise(resolve=>{
+              test.acknowledge=sampledAtMs=>resolve({...state,sampledAtMs})
+            })
+            return test.change({currentTime:action.position,anchorRevision:state.anchorRevision+1})
           case 'failed': return test.change({ videoPath:'', reason:'break.decodeFailed', breakStrategy:'fixed',
             readyScreens:0, leader:null },true)
           default: throw Error('Unknown intent')

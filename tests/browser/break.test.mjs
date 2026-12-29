@@ -181,3 +181,88 @@ test('an in-flight retry absorbs 100 clicks without blocking a real retry after 
   await playing(page)
   assert.deepEqual(await page.evaluate(()=>[fixture.plays,fixture.sources,fixture.actions.filter(a=>a.kind==='ready').length]),[3,1,1])
 })
+
+test('delayed timeupdate delivery is not a stall when the media clock advances',async t=>{
+  const page=await open(t,{muted:true,virtualClock:true})
+  await playing(page)
+  const result=await page.evaluate(()=>{
+    fixture.now+=12500
+    fixture.watchdog()
+    return {reloaded:fixture.sources>1,failed:fixture.actions.some(a=>a.kind==='failed'),
+      moving:!document.querySelector('video').paused && fixture.actions.some(a=>a.kind==='progress')}
+  })
+  assert.deepEqual(result,{reloaded:false,failed:false,moving:true})
+})
+
+test('a pending progress request is coalesced, and a rejected sample reanchors only the delivery clock',async t=>{
+  const page=await open(t,{muted:true,virtualClock:true})
+  await playing(page)
+  const data=await page.evaluate(async()=>{
+    const video=document.querySelector('video')
+    const tick=()=>{ fixture.now+=1000;video.dispatchEvent(new Event('timeupdate')) }
+    const progress=()=>fixture.actions.filter(a=>a.kind==='progress')
+    fixture.deferProgress=true
+    for(let i=0;i<100;i++) tick()
+    const pending=progress().length
+    fixture.acknowledge(2000)
+    await new Promise(resolve=>setTimeout(resolve,0))
+    fixture.deferProgress=false
+    tick()
+    return [pending,progress().length,progress().at(-1).sampledAtMs,fixture.sources,fixture.seeks]
+  })
+  assert.deepEqual(data,[1,2,3000,1,0])
+})
+
+test('only a real stall can retry in place and cannot postpone the original timeout',async t=>{
+  const page=await open(t,{muted:true,virtualClock:true})
+  await playing(page)
+  const result=await page.evaluate(async()=>{
+    const v=document.querySelector('video')
+    const held=v.currentTime
+    const positions=[]
+    Object.defineProperty(v,'currentTime',{get:()=>held,set:x=>positions.push(x)})
+    v.dispatchEvent(new Event('waiting'))
+    fixture.now+=3000
+    fixture.watchdog()
+    const inPlace=positions.length===1 && positions[0]===held
+    v.dispatchEvent(new Event('waiting'))
+    fixture.now+=9000
+    fixture.watchdog()
+    await Promise.resolve()
+    return {inPlace,attempts:positions.length,load:fixture.sources,
+      failures:fixture.actions.filter(a=>a.kind==='failed').map(a=>a.reason)}
+  })
+  assert.deepEqual(result,{inPlace:true,attempts:1,load:1,failures:['stall']})
+})
+
+test('a stalled demuxer reloads the existing element once without publishing zero or re-consuming the choice',async t=>{
+  const page=await open(t,{muted:true,virtualClock:true})
+  await playing(page)
+  const data=await page.evaluate(async()=>{
+    const video=document.querySelector('video')
+    let position=video.currentTime
+    const target=position
+    let loads=0
+    const writes=[]
+    Object.defineProperty(video,'currentTime',{get:()=>position,set:value=>{position=value;writes.push(value)}})
+    video.load=()=>{
+      loads++
+      position=0
+      video.dispatchEvent(new Event('timeupdate'))
+    }
+    video.dispatchEvent(new Event('waiting'))
+    const tick=()=>{fixture.now+=3000;fixture.watchdog()}
+    tick()
+    tick()
+    tick()
+    const saved=position
+    position+=0.1
+    video.dispatchEvent(new Event('timeupdate'))
+    await new Promise(resolve=>setTimeout(resolve,0))
+    return {loads,restored:saved===target && writes.every(v=>v===target),sources:fixture.sources,
+      advances:fixture.actions.filter(a=>a.kind==='ready').length,
+      zero:fixture.actions.some(a=>a.kind==='progress' && a.position===0),
+      failed:fixture.actions.some(a=>a.kind==='failed')}
+  })
+  assert.deepEqual(data,{loads:1,restored:true,sources:1,advances:1,zero:false,failed:false})
+})

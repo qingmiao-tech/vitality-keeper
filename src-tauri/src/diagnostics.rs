@@ -172,7 +172,7 @@ pub(super) fn audit_sample(
 pub(super) fn trace_media(label: &str, response: &tauri::http::Response<Vec<u8>>) {
     if !matches!(
         std::env::var("VK_TEST_MODE").as_deref(),
-        Ok("single" | "double" | "repeat" | "refused")
+        Ok("single" | "double" | "repeat" | "refused" | "complete")
     ) {
         return;
     }

@@ -51,7 +51,16 @@ pub(super) fn opening(app: &tauri::AppHandle, ready: usize, total: usize) {
     );
 }
 
+pub(super) fn report_progress(app: &tauri::AppHandle, media: &Media) {
+    if media.completed || media.ready_screens == media.expected_screens {
+        opening(app, 0, 0);
+    } else {
+        opening(app, media.ready_screens, media.expected_screens);
+    }
+}
+
 pub(super) fn publish(app: &tauri::AppHandle, media: &Media) {
+    report_progress(app, media);
     publish_to_peers(app, media, None);
 }
 
@@ -61,9 +70,13 @@ pub(super) fn publish_to_peers(app: &tauri::AppHandle, media: &Media, caller: Op
     if caller.is_some() && media.expected_screens <= 1 {
         return;
     }
-    let _=app.emit_filter("break-media-state-changed",media,|target| {
-        matches!(target,tauri::EventTarget::AnyLabel{label} | tauri::EventTarget::WebviewWindow{label} | tauri::EventTarget::Webview{label}
-            if label.starts_with("break_window_") && Some(label.as_str())!=caller)
+    let _ = app.emit_filter("break-media-state-changed", media, |target| {
+        matches!(target,
+            tauri::EventTarget::AnyLabel { label }
+            | tauri::EventTarget::WebviewWindow { label }
+            | tauri::EventTarget::Webview { label }
+            if label.starts_with("break_window_") && Some(label.as_str()) != caller
+        )
     });
 }
 
@@ -108,7 +121,9 @@ fn authorized(app: &tauri::AppHandle, id: u64, label: &str) -> bool {
     let flow = state.flow.lock().unwrap();
     flow.current.as_ref().is_some_and(|s| {
         s.media.session_id == id
-            && s.screens.contains_key(label)
+            && s.screens
+                .get(label)
+                .is_some_and(|v| *v != ScreenState::Unavailable)
             && !(s.automatic
                 && !s.roster.slots.values().any(|v| v.shown)
                 && (system_events::unavailable() || flow.timer.status(Clock::now()).paused()))
@@ -189,9 +204,6 @@ fn verify_client_bounds(
 }
 
 fn create(app: &tauri::AppHandle, id: u64, monitor: &Display, label: &str) -> Result<(), String> {
-    if !authorized(app, id, label) {
-        return Err("break.expired".into());
-    }
     #[cfg(feature = "diagnostics")]
     match std::env::var("VK_TEST_MODE").as_deref() {
         Ok("missing") if label.ends_with("_1") => return Err("home.failedDisplay".into()),
@@ -310,7 +322,7 @@ fn reconcile(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String
     #[cfg(feature = "diagnostics")]
     diagnostics::trace("enumerated", id);
     let state = app.state::<RuntimeState>();
-    let (plan, shown, total, changed, existing) = {
+    let (plan, changed, existing) = {
         let mut flow = state.flow.lock().unwrap();
         let s = flow
             .current
@@ -318,7 +330,6 @@ fn reconcile(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String
             .filter(|s| s.media.session_id == id)
             .ok_or("break.expired")?;
         let plan = s.plan(&monitors, Clock::now().mono_ms, manual);
-        let shown = s.roster.slots.values().filter(|slot| slot.shown).count();
         let changed = (!plan.open.is_empty() || !plan.close.is_empty())
             .then(|| s.snapshot(Clock::now().mono_ms));
         let existing = if manual && !cfg!(feature = "diagnostics") {
@@ -331,7 +342,7 @@ fn reconcile(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String
         } else {
             Vec::new()
         };
-        (plan, shown, s.media.expected_screens, changed, existing)
+        (plan, changed, existing)
     };
     for (index, label) in existing.iter().enumerate() {
         if !authorized(app, id, label) {
@@ -349,9 +360,6 @@ fn reconcile(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String
         } else {
             on_destroyed(app, label);
         }
-    }
-    if !plan.open.is_empty() {
-        opening(app, shown, total);
     }
     for label in plan.close {
         destroy(app, &label);

@@ -238,3 +238,20 @@ test('a pending break can report progress without moving the button or following
     assert.deepEqual(positions.before,positions.after)
   }
 })
+
+test('a recovered display clears only the stale display warning', async t=>{
+  const page=await openDashboard(browser)
+  t.after(()=>page.close())
+  const state=await page.evaluate(()=>{
+    const warning=key=>fixture.handlers['runtime-warning']({payload:key})
+    const ready=()=>fixture.handlers['break-opening']({payload:{ready:0,total:0}})
+    const notice=document.getElementById('app-notice')
+    warning('home.incomplete')
+    ready()
+    const cleared=notice.hidden
+    warning('settings.protected')
+    ready()
+    return [cleared,notice.hidden,notice.dataset.key]
+  })
+  assert.deepEqual(state,[true,false,'settings.protected'])
+})

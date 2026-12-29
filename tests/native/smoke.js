@@ -25,6 +25,11 @@
       ready:video.readyState >= 2 && !video.seeking
     }})
     video.addEventListener('loadedmetadata', () => checkpoint('metadata',serial), { once:true })
+    for (const name of ['loadstart','error','stalled','waiting','seeked','playing','ended','pause']) {
+      video.addEventListener(name,()=>{
+        if (video.currentSrc) void checkpoint('video-'+name,Math.round(video.currentTime*1000))
+      })
+    }
     video.addEventListener('playing', () => checkpoint('playing',serial), { once:true })
     if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => checkpoint('frame',serial))
     {
@@ -92,10 +97,16 @@
         while (true) {
           await wait(1000)
           const { media: current, windows } = await scene()
-          expect(current?.sessionId === media.sessionId && current.videoPath === predicted)
+          phase = 21
+          expect(current?.sessionId === media.sessionId)
+          phase = 22
+          expect(current.videoPath === predicted && current.breakStrategy === 'video')
+          phase = 23
           expect(current.readyScreens === media.expectedScreens && windows === media.expectedScreens)
-          expect(current.muted && current.breakStrategy === 'video' && current.currentTime >= last)
+          phase = 24
+          expect(current.muted && current.currentTime >= last)
           if (current.completed) {
+            phase = 25
             expect(current.paused && Math.abs(current.currentTime - media.videoDuration) < 0.3)
             expect(performance.now()-started >= duration-2000)
             await checkpoint('completed-ms',Math.round(current.currentTime*1000))
@@ -103,12 +114,14 @@
           }
           if (current.currentTime > last) lastSample = performance.now()
           last = current.currentTime
+          phase = 26
           expect(performance.now()-lastSample < 20000 && performance.now()-started < duration+90000)
           if (performance.now()-heartbeat >= 30000) {
             await checkpoint('position-ms',Math.round(last*1000))
             heartbeat=performance.now()
           }
         }
+        phase = 27
         await wait(1200)
         await close('finish')
         await checkpoint('cycle',i+1)
