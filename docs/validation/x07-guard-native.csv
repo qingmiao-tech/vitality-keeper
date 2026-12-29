@@ -1,0 +1,11 @@
+run,revision,profile,completed,failedPhase,launchCommands,selected,created,frameReceipts,readyReceipts,cursorIntents,firstFrameMs,lastFrameMs,readyMs,retryClicks,sourceAssignments,playCalls,checkedScreens,abortClean,ordered,handover,replayPreview,stopped,verifiedCloses,maxGeometryErrorPx,driftSamples,driftP95Ms,driftMaxMs,controlSamples,controlP95Ms,controlMaxMs
+double-20261229-180925-360,909c233,fresh,1,,1,1,2,2,2,1,1013,1499,1520,0,2,2,2,0,0,0,0,0,1,0,0,,,0,,
+single-20261229-181040-012,909c233,fresh,1,,1,1,1,1,1,1,291,291,305,0,1,1,1,0,0,0,0,0,1,0,0,,,0,,
+refused-20261229-181042-841,909c233,fresh,1,,1,1,2,2,2,1,332,367,414,2,2,4,2,0,0,0,0,0,1,0,0,,,0,,
+repeat-20261229-181045-790,909c233,fresh,1,,1,1,2,2,2,1,1570,1611,1665,0,2,2,2,0,0,0,0,0,1,0,0,,,0,,
+missing-20261229-181049-407,909c233,fresh,1,,1,1,3,3,3,1,268,2859,2872,0,,,,0,0,1,1,0,2,0,0,,,0,,
+reset-during-open-20261229-181057-429,909c233,fresh,1,,1,1,3,3,3,1,321,367,373,0,,,,1,0,1,1,0,2,0,0,,,0,,
+launch-failure-20261229-181104-000,909c233,fresh,1,,1,1,3,3,3,1,333,401,408,0,,,,1,0,1,1,0,2,0,0,,,0,,
+cursor-delay-20261229-181114-269,909c233,fresh,1,,1,1,2,2,2,1,364,411,421,0,,,,0,1,0,0,0,2,0,0,,,0,,
+controls-20261229-181119-446,909c233,fresh,1,,1,1,2,2,2,1,5171,5226,5234,0,,,,0,0,0,0,0,1,0,100,17,46,120,19,27
+fixed-20261229-181156-541,909c233,fresh,1,,1,1,2,2,2,1,591,1123,1130,0,,,,0,0,0,0,2,1,0,0,,,0,,
