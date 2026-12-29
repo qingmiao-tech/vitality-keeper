@@ -125,7 +125,7 @@ fn authorized(app: &tauri::AppHandle, id: u64, label: &str) -> bool {
                 .get(label)
                 .is_some_and(|v| *v != ScreenState::Unavailable)
             && !(s.automatic
-                && !s.roster.slots.values().any(|v| v.shown)
+                && !s.roster.slots.values().any(|v| v.is_shown())
                 && (system_events::unavailable() || flow.timer.status(Clock::now()).paused()))
     })
 }
@@ -283,8 +283,8 @@ fn present(
             .as_mut()
             .filter(|s| s.media.session_id == id && s.screens.contains_key(label))
             .ok_or("break.expired")?;
-        let first = !session.roster.slots.values().any(|slot| slot.shown);
-        session.shown(label);
+        let first = !session.roster.slots.values().any(|slot| slot.is_shown());
+        session.shown(label, Clock::now().mono_ms);
         first
     };
     if first && !cfg!(feature = "diagnostics") {
@@ -336,7 +336,7 @@ fn reconcile(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String
             s.roster
                 .slots
                 .values()
-                .filter(|slot| slot.shown)
+                .filter(|slot| slot.is_shown())
                 .map(|slot| slot.label.clone())
                 .collect()
         } else {
@@ -410,7 +410,7 @@ fn attempt(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String> 
                     Some(ScreenState::Unavailable | ScreenState::Failed)
                 )
         });
-        let none_visible = !s.roster.slots.values().any(|slot| slot.shown);
+        let none_visible = !s.roster.slots.values().any(|slot| slot.is_shown());
         let no_ready_ms = if s.media.ready_screens == 0 && !s.media.completed {
             now.saturating_sub(*s.roster.unready_since.get_or_insert(now))
         } else {

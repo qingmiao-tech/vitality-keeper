@@ -2,6 +2,9 @@
 use super::session::{ScreenState, Session};
 use std::collections::BTreeMap;
 
+const START_TIMEOUT_MS: u64 = 12_000;
+const RETRY_GAP_MS: u64 = 1_500;
+
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct Display {
     pub name: String,
@@ -17,7 +20,13 @@ pub(super) struct Slot {
     pub label: String,
     pub attempts: u8,
     pub created_ms: u64,
-    pub shown: bool,
+    shown_at_ms: Option<u64>,
+}
+
+impl Slot {
+    pub fn is_shown(&self) -> bool {
+        self.shown_at_ms.is_some()
+    }
 }
 
 #[derive(Default)]
@@ -55,11 +64,14 @@ impl Session {
             if let Some(slot) = self.roster.slots.get(monitor) {
                 let state = self.screens.get(&slot.label);
                 let age = now.saturating_sub(slot.created_ms);
-                // A new monitor attached after completion only renders the return
-                // panel. It has no video frame to report and must not be reopened.
+                // Pages cannot load media before placement. A slow host must not
+                // lose its window at the very tick that authorizes the first frame.
+                // Completed pages only render the return panel, with no frame due.
                 let timed_out = state == Some(&ScreenState::Starting)
-                    && (!self.media.completed || !slot.shown)
-                    && age >= 12_000;
+                    && age >= START_TIMEOUT_MS
+                    && slot.shown_at_ms.is_none_or(|shown| {
+                        !self.media.completed && now.saturating_sub(shown) >= RETRY_GAP_MS
+                    });
                 // A renderer can stop sending events entirely. Recover only a
                 // playing leader, never a deliberately paused or finished page.
                 let silent_leader = self.media.leader.as_deref() == Some(&slot.label)
@@ -73,7 +85,7 @@ impl Session {
                 if !failed {
                     continue;
                 }
-                if !manual && (slot.attempts >= 3 || age < 1500) {
+                if !manual && (slot.attempts >= 3 || age < RETRY_GAP_MS) {
                     if (silent_leader || timed_out) && slot.attempts >= 3 {
                         let label = slot.label.clone();
                         // Stop reporting a permanently silent page as still opening.
@@ -102,7 +114,7 @@ impl Session {
                     label: label.clone(),
                     attempts: attempt,
                     created_ms: now,
-                    shown: false,
+                    shown_at_ms: None,
                 },
             );
             plan.open.push((monitor.clone(), label));
@@ -115,17 +127,17 @@ impl Session {
         self.roster
             .slots
             .values()
-            .any(|slot| slot.label == label && slot.shown)
+            .any(|slot| slot.label == label && slot.is_shown())
     }
 
-    pub fn shown(&mut self, label: &str) {
+    pub fn shown(&mut self, label: &str, now: u64) {
         if let Some(slot) = self
             .roster
             .slots
             .values_mut()
             .find(|slot| slot.label == label)
         {
-            slot.shown = true;
+            slot.shown_at_ms.get_or_insert(now);
         }
     }
 
@@ -141,7 +153,7 @@ impl Session {
         else {
             return false;
         };
-        slot.shown = false;
+        slot.shown_at_ms = None;
         if !self.remove(label, now) {
             return false;
         }
@@ -193,7 +205,7 @@ mod tests {
         let first = &initial.open[0].1;
         let second = &initial.open[1].1;
         assert!(s.lost(first, 1));
-        s.shown(second);
+        s.shown(second, 5);
         s.apply(
             second,
             Intent {
@@ -225,7 +237,7 @@ mod tests {
         let monitors = [display(-1920), display(0)];
         let initial = s.plan(&monitors, 0, false);
         for (_, name) in &initial.open {
-            s.shown(name);
+            s.shown(name, 5);
             s.apply(
                 name,
                 Intent {
@@ -289,12 +301,44 @@ mod tests {
         assert_eq!(late.open[0].0, monitors[1]);
     }
     #[test]
+    fn just_positioned_windows_survive_the_first_watchdog_tick_without_unbounded_waiting() {
+        let mut s = session();
+        let outputs = [display(0), display(-1920)];
+        let opening = s.plan(&outputs, 0, false);
+        let first = &opening.open[0].1;
+        let second = &opening.open[1].1;
+        // Placement is late, but there is still time before the 15 s session limit.
+        s.shown(first, 11_900);
+        s.shown(second, 11_900);
+        let check = s.plan(&outputs, 12_000, false);
+        assert!(check.open.is_empty() && check.close.is_empty());
+        let ready = s.apply(
+            first,
+            Intent {
+                session_id: 4,
+                action: Action::Ready {
+                    position: 0.,
+                    duration: 60.,
+                },
+            },
+            12_150,
+        );
+        assert!(ready.advance.is_some());
+        s.shown(second, 13_000);
+        assert!(s.plan(&outputs, 13_399, false).open.is_empty());
+        let retry = s.plan(&outputs, 13_400, false);
+        assert_eq!(retry.close.as_slice(), std::slice::from_ref(second));
+        assert_eq!(retry.open.len(), 1);
+        assert_eq!(s.media.leader.as_ref(), Some(first));
+    }
+
+    #[test]
     fn a_never_acknowledged_output_becomes_unavailable_until_manual_retry() {
         let mut s = session();
         let outputs = [display(0), display(-1920)];
         let initial = s.plan(&outputs, 0, false);
         let healthy = &initial.open[0].1;
-        s.shown(healthy);
+        s.shown(healthy, 5);
         s.apply(
             healthy,
             Intent {
@@ -329,7 +373,7 @@ mod tests {
         let displays = [display(0), display(-1920)];
         let initial = s.plan(&displays[..1], 0, false);
         let owner = &initial.open[0].1;
-        s.shown(owner);
+        s.shown(owner, 5);
         let ready = s.apply(
             owner,
             Intent {
@@ -355,7 +399,7 @@ mod tests {
         );
         let extra = s.plan(&displays, 60_030, false);
         assert_eq!(extra.open.len(), 1);
-        s.shown(&extra.open[0].1);
+        s.shown(&extra.open[0].1, 60_040);
         for now in [73_000, 90_000, 300_000] {
             let keep = s.plan(&displays, now, false);
             assert!(keep.open.is_empty() && keep.close.is_empty());
