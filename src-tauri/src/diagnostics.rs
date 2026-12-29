@@ -159,11 +159,55 @@ pub(super) fn audit_sample(
     sample: serde_json::Value,
 ) {
     if window.label().starts_with("break_window_") {
+        if let Some(event) = sample["observation"].as_str() {
+            if matches!(
+                event,
+                "visibility"
+                    | "loadstart"
+                    | "waiting"
+                    | "playing"
+                    | "stalled"
+                    | "seeked"
+                    | "pause"
+                    | "error"
+                    | "ended"
+            ) {
+                let number = |field: &str| sample[field].as_u64().unwrap_or(0);
+                let flag = |field: &str| u8::from(sample[field].as_bool().unwrap_or(false));
+                let quality = |field: &str| {
+                    sample[field]
+                        .as_u64()
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "NA".into())
+                };
+                println!("VK_VIDEO {} {} {} hidden={} paused={} seeking={} ready={} network={} error={} position={} through={} frames={} dropped={}",
+                    START.get().unwrap().elapsed().as_millis(),window_serial(window.label()),event,
+                    flag("hidden"),flag("paused"),flag("seeking"),number("ready"),number("network"),
+                    number("error"),number("position"),number("through"),quality("frames"),quality("dropped"));
+            }
+            return;
+        }
         let _ = app.emit_to(
             "main",
             "audit-sample",
             serde_json::json!({"label":window.label(),"sample":sample}),
         );
+    }
+}
+
+fn window_serial(label: &str) -> u64 {
+    label
+        .rsplit('_')
+        .next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn requested(label: &str) {
+    if label.starts_with("break_window_")
+        && std::env::var("VK_TEST_MODE").as_deref() == Ok("complete")
+    {
+        trace("range-request", window_serial(label));
     }
 }
 
@@ -176,11 +220,7 @@ pub(super) fn trace_media(label: &str, response: &tauri::http::Response<Vec<u8>>
     ) {
         return;
     }
-    let serial = label
-        .rsplit('_')
-        .next()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or_default();
+    let serial = window_serial(label);
     let start = response
         .headers()
         .get(tauri::http::header::CONTENT_RANGE)

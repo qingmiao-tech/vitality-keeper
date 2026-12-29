@@ -24,10 +24,28 @@
       position:video.currentTime, at:performance.timeOrigin + performance.now(),
       ready:video.readyState >= 2 && !video.seeking
     }})
+    // Capture the player state at rare transitions without logging URLs or pixels.
+    const measure = observation => {
+      const ranges = video.buffered
+      const quality = video.getVideoPlaybackQuality?.()
+      let through = 0
+      for (let i=0;i<ranges.length;i++) {
+        if (ranges.start(i)<=video.currentTime+0.05 && ranges.end(i)>=video.currentTime) through=ranges.end(i)
+      }
+      const sample = { observation, hidden:document.hidden, paused:video.paused, seeking:video.seeking,
+        ready:video.readyState, network:video.networkState, error:video.error?.code || 0,
+        position:Math.round(video.currentTime*1000), through:Math.round(through*1000),
+        frames:quality?.totalVideoFrames, dropped:quality?.droppedVideoFrames }
+      void core.invoke('audit_sample',{sample})
+    }
+    document.addEventListener('visibilitychange',()=>measure('visibility'))
     video.addEventListener('loadedmetadata', () => checkpoint('metadata',serial), { once:true })
     for (const name of ['loadstart','error','stalled','waiting','seeked','playing','ended','pause']) {
       video.addEventListener(name,()=>{
-        if (video.currentSrc) void checkpoint('video-'+name,Math.round(video.currentTime*1000))
+        if (video.currentSrc) {
+          void checkpoint('video-'+name,Math.round(video.currentTime*1000))
+          measure(name)
+        }
       })
     }
     video.addEventListener('playing', () => checkpoint('playing',serial), { once:true })

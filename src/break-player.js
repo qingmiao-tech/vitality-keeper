@@ -32,6 +32,7 @@
   let lastPosition = 0
   let lastProgress = 0
   let progressPending = false
+  let alignmentPending = false
   let resumeTried = false
   let restoreAt = null
   let recovering = false
@@ -124,6 +125,7 @@
   }
 
   function release() {
+    alignmentPending = false
     restoreAt = null
     sequence++
     stopTimers()
@@ -273,9 +275,16 @@
   }
 
   function align(previous, next) {
-    if (!loading || !ready || restoreAt != null || video.seeking || !next.videoPath || next.completed) return
+    if (!loading || !ready || !next.videoPath || next.completed || !next.leader || next.leader === label) {
+      alignmentPending = false
+      return
+    }
     const sync = correction(previous, next, label, video, elapsed())
     if (!sync) return
+    // Don't issue another seek while this decoder is still waiting. The latest
+    // state already contains the right anchor, so a single bit is sufficient.
+    alignmentPending = restoreAt != null || video.seeking || (buffered && !next.paused)
+    if (alignmentPending) return
     const error = Math.abs(sync.delta)
     if (error > 0.14 || (next.paused && error > 0.045)) {
       try { video.currentTime = sync.target } catch { buffered = true }
@@ -387,11 +396,12 @@
   function progress() {
     if (!state || !loading || state.completed || unavailable || closing) return
     if (!video.requestVideoFrameCallback && video.readyState >= 2 && video.currentTime > 0 && !ready) firstFrame()
-    if (!ready) return
+    // While seeking, currentTime is the requested target, not decoded progress.
+    if (!ready || video.seeking) return
     const now = performance.now()
     const position = video.currentTime
     if (restoreAt != null) {
-      if (video.seeking || video.readyState < 2 || position + 0.005 < restoreAt || (!video.ended && position <= restoreAt + 0.005)) return
+      if (video.readyState < 2 || position + 0.005 < restoreAt || (!video.ended && position <= restoreAt + 0.005)) return
       restoreAt = null
       video.muted = !isLeader() || state.muted || blockedAudio
       buffered = false
@@ -405,6 +415,7 @@
     }
     if (state.breakStrategy === 'video') renderTime()
     if (buffered && video.readyState >= 3 && !video.paused) { buffered = false; describe() }
+    if (alignmentPending && !buffered) align(null, state)
     if (!isLeader() || state.paused || video.ended) return
     if (wrapped) localLoop++
     if (video.paused || video.seeking) return
@@ -499,9 +510,13 @@
       buffered = true
       describe()
     })
+    video.addEventListener('seeked', () => {
+      if (alignmentPending && state?.paused && !closing) align(null, state)
+    })
     video.addEventListener('playing', () => {
       buffered = recovering = false
       if (presented && !ready) firstFrame()
+      if (alignmentPending && !closing) align(null, state)
       describe()
     })
     video.addEventListener('pause', () => {

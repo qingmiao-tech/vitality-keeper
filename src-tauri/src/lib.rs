@@ -1218,6 +1218,8 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("vkmedia", |context, request, responder| {
             let app = context.app_handle().clone();
             let caller = context.webview_label().to_owned();
+            #[cfg(feature = "diagnostics")]
+            diagnostics::requested(&caller);
             tauri::async_runtime::spawn_blocking(move || {
                 let (grant, only) = if caller == "main" {
                     (

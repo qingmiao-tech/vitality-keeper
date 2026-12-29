@@ -266,3 +266,24 @@ test('a stalled demuxer reloads the existing element once without publishing zer
   })
   assert.deepEqual(data,{loads:1,restored:true,sources:1,advances:1,zero:false,failed:false})
 })
+
+test('a buffering follower defers all corrections until a fresh playable frame, then follows only the newest anchor',async t=>{
+  const page=await open(t,{muted:true,leader:'right',virtualClock:true})
+  await playing(page)
+  const result=await page.evaluate(()=>{
+    const video=document.querySelector('video')
+    let position=video.currentTime
+    const writes=[]
+    Object.defineProperty(video,'currentTime',{get:()=>position,set:value=>{writes.push(value);position=value}})
+    video.dispatchEvent(new Event('waiting'))
+    for (let n=1; n<=100; n++) {
+      fixture.change({currentTime:2+n/100,anchorRevision:fixture.state.anchorRevision+1})
+    }
+    const during=writes.length
+    fixture.change({fullscreen:false},true)
+    video.dispatchEvent(new Event('playing'))
+    video.dispatchEvent(new Event('playing'))
+    return {during,writes,loads:fixture.sources}
+  })
+  assert.deepEqual(result,{during:0,writes:[3],loads:1})
+})
