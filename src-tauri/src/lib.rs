@@ -115,6 +115,12 @@ fn sync_autostart_state<R: tauri::Runtime>(
     use tauri_plugin_autostart::ManagerExt;
 
     let manager = app.autolaunch();
+    // `tauri dev` depends on a short-lived loopback server, so its debug binary
+    // must never replace the installed release in the Windows startup entry.
+    if cfg!(debug_assertions) {
+        return manager.is_enabled().map_err(|error| error.to_string());
+    }
+
     if enabled {
         manager.enable().map_err(|error| error.to_string())?;
     } else {
