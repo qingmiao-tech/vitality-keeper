@@ -21,12 +21,13 @@
   const postpone = byId('btn-postpone')
   const finish = byId('finish-btn')
   const i18n = window.vitalityI18n
-  let config = window.vitalityConfig.getCachedConfig()
+  let config = { language: 'zh-CN', copyStyle:'balanced' }
   const t = key => i18n.t(key, config.language, {}, config.copyStyle)
   let state
   let sampled = 0
   let reported = 0
   let ready = false
+  let presented = false
   let loading = false
   let lastPosition = 0
   let lastProgress = 0
@@ -40,8 +41,10 @@
   let blurTimer
   let retryEnd
   let deadlineReached = false
+  let lastTransform
   let localLoop = 0
   let sequence = 0
+  let activePlay = null
   let closing = false
   let unlisten
   const isLeader = () => state?.leader === label
@@ -91,8 +94,8 @@
     const frame = timeline(state, video, elapsed())
     text(time, clock(frame.seconds))
     const transform = 'scaleX(' + frame.fraction.toFixed(5) + ')'
-    if (fill.dataset.transform !== transform) {
-      fill.dataset.transform = transform
+    if (lastTransform !== transform) {
+      lastTransform = transform
       fill.style.transform = transform
     }
     if (!frame.complete && state.breakStrategy === 'fixed' && frame.seconds === 0) {
@@ -165,7 +168,9 @@
 
   async function play(userGesture = false) {
     if (!state?.videoPath || state.paused || state.completed || unavailable || closing || deadlineReached) return
+    if (activePlay === sequence) return
     const token = ++sequence
+    activePlay = token
     recovering = false
     if (userGesture) blockedAudio = false
     video.muted = !isLeader() || state.muted || blockedAudio
@@ -176,19 +181,24 @@
       if (err.name === 'NotAllowedError' && !video.muted) {
         blockedAudio = true
         video.muted = true
-        try { await video.play() } catch { recovering = true }
+        try { await video.play() } catch { if (token === sequence) recovering = true }
       } else if (err.name === 'NotSupportedError') {
         fail('decode')
         return
       } else {
         recovering = true
       }
+    } finally {
+      if (activePlay === token) activePlay = null
     }
     if (token === sequence) describe()
   }
 
   function firstFrame() {
-    if (ready || unavailable || !loading || state.completed || !state.videoPath || (video.paused && !state.paused && !video.ended)) return
+    if (ready || closing || unavailable || !loading || state.completed || !state.videoPath) return
+    // An autoplay refusal can leave a decoded poster but no playing video.
+    presented = true
+    if (video.paused && !state.paused && !video.ended) return
     ready = true
     buffered = false
     lastProgress = performance.now()
@@ -205,6 +215,7 @@
     recovering = false
     blockedAudio = false
     ready = false
+    presented = false
     loading = true
     video.muted = true
     video.hidden = false
@@ -228,12 +239,21 @@
     }
   }
 
+  function updateBackdrop() {
+    if (!state?.fullscreen || !state.videoPath || closing) return
+    const bounds = vessel.getBoundingClientRect()
+    if (bounds.left <= 0 && bounds.top <= 0 && bounds.right >= innerWidth && bounds.bottom >= innerHeight) {
+      overlay.classList.add('opaque-video')
+    }
+  }
+
   function apply(next) {
     if (closing || !accepts(state, next)) return
     const prev = state
     state = next
     sampled = localSample(next.sampledAtMs, performance.now())
     if (next.completed) {
+      overlay.classList.remove('preparing')
       stopTimers()
       sequence++
       video.muted = true
@@ -256,13 +276,15 @@
         vessel.classList.toggle('fullscreen', next.fullscreen)
         overlay.classList.toggle('media-fullscreen', next.fullscreen)
         video.style.objectFit = next.fullscreen ? next.fullscreenFitMode : 'cover'
-        // Keep the backdrop until the rounded corners have finished expanding.
-        if (next.fullscreen && hasVideo) blurTimer = setTimeout(() => {
-          const bounds = vessel.getBoundingClientRect()
-          if (bounds.left <= 0 && bounds.top <= 0 && bounds.right >= innerWidth && bounds.bottom >= innerHeight) {
-            overlay.classList.add('opaque-video')
-          }
-        }, 450)
+        if (!prev) {
+          requestAnimationFrame(() => {
+            if (state.fullscreen === next.fullscreen) updateBackdrop()
+            overlay.classList.remove('preparing')
+          })
+        } else if (next.fullscreen && hasVideo) {
+          // Preserve the backdrop until the rounded corners have expanded.
+          blurTimer = setTimeout(updateBackdrop, 450)
+        }
       }
       island.hidden = next.strict
       playButton.disabled = muteButton.disabled = !hasVideo
@@ -303,7 +325,8 @@
       interval = setInterval(renderTime, 250)
     }
     if (controlsChanged || prev?.readyScreens !== next.readyScreens || prev?.expectedScreens !== next.expectedScreens) describe()
-    if (sourceChanged || controlsChanged) renderTime()
+    if (sourceChanged || prev?.paused !== next.paused ||
+        (prev?.fixedRemainingMs == null && next.fixedRemainingMs != null)) renderTime()
     if (isLeader() && video.ended && next.breakStrategy === 'video') reportEnded()
   }
 
@@ -315,7 +338,7 @@
 
   function progress() {
     if (!state || !loading || state.completed || unavailable || closing) return
-    if (video.readyState >= 2 && video.currentTime > 0 && !ready) firstFrame()
+    if (!video.requestVideoFrameCallback && video.readyState >= 2 && video.currentTime > 0 && !ready) firstFrame()
     if (!ready) return
     const now = performance.now()
     const position = video.currentTime
@@ -350,9 +373,18 @@
   }
 
   async function recoverPlayback() {
+    if (!state || state.completed || closing || activePlay === sequence || recover.disabled) return
     if (unavailable) { load(); return }
-    if (state.muted && !state.strict) void send({kind:'setMuted',muted:false,controlRevision:state.controlRevision})
-    await play(true)
+    recover.disabled = true
+    recover.setAttribute('aria-busy', 'true')
+    try {
+      if (state.muted && !state.strict) void send({kind:'setMuted',muted:false,controlRevision:state.controlRevision})
+      // Recovery must attempt play synchronously inside the user gesture.
+      await play(true)
+    } finally {
+      recover.disabled = false
+      recover.removeAttribute('aria-busy')
+    }
   }
 
   function control(kind, value) {
@@ -366,10 +398,6 @@
   }
 
   async function bootstrap() {
-    config = await window.vitalityConfig.loadConfig()
-    i18n.applyI18n(config.language, document, config.copyStyle)
-    document.title = t('break.documentTitle')
-    window.vitalityIcons.createIcons()
     byId('skip-btn').addEventListener('click', () => void leave('close_breaks'))
     finish.addEventListener('click', () => void leave('close_breaks'))
     postpone.addEventListener('click', () => void leave('postpone_break'))
@@ -394,7 +422,7 @@
       if (!ready && loading) watchLoad('firstFrame')
       renderTime()
     })
-    video.addEventListener('loadeddata', () => { if (!video.requestVideoFrameCallback || state?.paused) firstFrame() })
+    video.addEventListener('loadeddata', () => { if (!video.requestVideoFrameCallback) firstFrame() })
     video.addEventListener('timeupdate', progress)
     video.addEventListener('ended', () => {
       if (state && !state.completed) { describe(); reportEnded() }
@@ -403,23 +431,35 @@
     for (const event of ['waiting', 'stalled']) video.addEventListener(event, () => {
       if (loading && !state.paused && !state.completed) { buffered = true; describe() }
     })
-    video.addEventListener('playing', () => { buffered = false; recovering = false; describe() })
+    video.addEventListener('playing', () => {
+      buffered = recovering = false
+      if (presented && !ready) firstFrame()
+      describe()
+    })
     video.addEventListener('pause', () => {
       if (!loading || state.paused || state.completed || video.ended || closing || deadlineReached) return
       if (isLeader() && !video.muted) { blockedAudio = true; void play() }
     })
-    await listen('break-closing', ({payload}) => {
-      if (!state || state.sessionId === payload) {
-        closing = true
-        release()
-      }
-    })
+    // Install both listeners before the readback. Keep only the freshest early event.
     let early
-    unlisten = await listen('break-media-state-changed', ({payload}) => {
-      if (state) apply(payload)
-      else if (!early || payload.revision > early.revision) early = payload
-    })
+    const subscriptions = await Promise.all([
+      listen('break-closing', ({payload}) => {
+        if (!state || state.sessionId === payload) {
+          closing = true
+          release()
+        }
+      }),
+      listen('break-media-state-changed', ({payload}) => {
+        if (state) apply(payload)
+        else if (!early || payload.revision > early.revision) early = payload
+      }, {target:label})
+    ])
+    unlisten = () => subscriptions.forEach(stop => stop())
     const first = await invoke('get_break_media_state')
+    if (closing) return
+    config = { language:first.language, copyStyle:first.copyStyle }
+    i18n.applyI18n(config.language, document, config.copyStyle)
+    document.title = t('break.documentTitle')
     apply(accepts(first, early) ? early : first)
     early = null
     document.addEventListener('visibilitychange', () => {

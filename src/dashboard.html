@@ -5,6 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>元气守恒·筑基令 (Vitality Keeper)</title>
+    <link rel="stylesheet" href="theme.css">
     <link rel="stylesheet" href="styles.css">
     <script src="icon-fallback.js"></script>
     <script src="sortable.min.js"></script>
@@ -88,7 +89,10 @@
                 <div class="glass-card hero-card">
                     <div class="hero-text">
                         <h1 id="hero-title" data-i18n="home.heroTitle">开始今天的专注节律。</h1>
-                        <p id="hero-subtitle" data-i18n="home.heroSubtitle">用一次完整的筑基休息，把久坐和疲惫挡在节律之外。</p>
+                        <div class="hero-description">
+                            <p id="hero-subtitle" data-i18n="home.heroSubtitle">用一次完整的筑基休息，把久坐和疲惫挡在节律之外。</p>
+                            <p id="launch-status" role="status" aria-atomic="true"></p>
+                        </div>
                         <div class="hero-actions">
                             <button type="button" class="action-button accent" id="btn-start-break-now">
                                 <i data-lucide="play"></i>
@@ -115,7 +119,6 @@
                                 <span data-i18n="away.end">结束外出</span>
                             </button>
                         </div>
-                        <p id="launch-status" role="status"></p>
                         <p class="reminder-error" id="away-error" role="alert" hidden data-i18n="reminders.error"></p>
                     </div>
                     <div class="hero-logo-shell" aria-hidden="true">

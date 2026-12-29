@@ -218,3 +218,23 @@ test('hiding the native dashboard suspends work even if WebView visibility is st
   await visible(true)
   await page.waitForFunction(n=>fixture.calls.get_video_library_snapshot===n+1,reads)
 })
+
+test('a pending break can report progress without moving the button or following stats',async t=>{
+  const page=await openDashboard(browser)
+  t.after(()=>page.close())
+  for(const width of [800,1024]){
+    await page.setViewportSize({width,height:720})
+    const positions=await page.evaluate(()=>{
+      const read=()=>['#btn-start-break-now','.stats-grid'].map(s=>document.querySelector(s).getBoundingClientRect().top)
+      const before=read()
+      fixture.handlers['break-opening']({payload:{ready:1,total:2}})
+      const pending=read()
+      const status=document.getElementById('launch-status').textContent
+      fixture.handlers['break-opening']({payload:{ready:2,total:0}})
+      return {before,pending,after:read(),status}
+    })
+    assert.match(positions.status,/1\s*\/\s*2/)
+    assert.deepEqual(positions.before,positions.pending)
+    assert.deepEqual(positions.before,positions.after)
+  }
+})

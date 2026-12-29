@@ -16,7 +16,9 @@
     const video = document.querySelector('video')
     // The control test checks audio ownership without making any sound.
     video.volume = 0
-    window.vitalityQAProbe = sequence => core.invoke('audit_sample', {sample:{
+    window.vitalityQAProbe = (sequence,expected) => core.invoke('audit_sample', {sample:{
+      correct:window.vkProbe.source === core.convertFileSrc(expected,'vkmedia'),
+      plays:window.vkProbe.plays, sourceSets:window.vkProbe.sourceSets,
       sequence, paused:video.paused, muted:video.muted, silent:video.volume === 0,
       fullscreen:document.querySelector('.media-vessel').classList.contains('fullscreen'),
       position:video.currentTime, at:performance.timeOrigin + performance.now(),
@@ -74,6 +76,47 @@
     const snapshot = await core.invoke('get_video_library_snapshot')
     await checkpoint('video-count', snapshot.videos.length)
     if (!snapshot.videos.length) throw Error('Expected test file')
+    const mode = (await scene()).mode
+    if (mode === 'complete') {
+      for (let i = 0; i < snapshot.playableVideos.length; i++) {
+        const predicted = (await core.invoke('get_video_library_snapshot')).nextVideoPath
+        const media = await start(predicted)
+        phase = 11
+        expect(media.breakStrategy === 'video' && media.videoDuration > 0)
+        const duration = Math.round(media.videoDuration * 1000)
+        await checkpoint('duration-ms',duration)
+        const started = performance.now()
+        let last = 0
+        let lastSample = started
+        let heartbeat = started
+        while (true) {
+          await wait(1000)
+          const { media: current, windows } = await scene()
+          expect(current?.sessionId === media.sessionId && current.videoPath === predicted)
+          expect(current.readyScreens === media.expectedScreens && windows === media.expectedScreens)
+          expect(current.muted && current.breakStrategy === 'video' && current.currentTime >= last)
+          if (current.completed) {
+            expect(current.paused && Math.abs(current.currentTime - media.videoDuration) < 0.3)
+            expect(performance.now()-started >= duration-2000)
+            await checkpoint('completed-ms',Math.round(current.currentTime*1000))
+            break
+          }
+          if (current.currentTime > last) lastSample = performance.now()
+          last = current.currentTime
+          expect(performance.now()-lastSample < 20000 && performance.now()-started < duration+90000)
+          if (performance.now()-heartbeat >= 30000) {
+            await checkpoint('position-ms',Math.round(last*1000))
+            heartbeat=performance.now()
+          }
+        }
+        await wait(1200)
+        await close('finish')
+        await checkpoint('cycle',i+1)
+      }
+      expect(snapshot.playableVideos.length > 0)
+      await checkpoint('done')
+      return
+    }
     phase = 3
     const video = document.createElement('video')
     video.muted = true
@@ -99,7 +142,47 @@
     if ((await core.invoke('get_app_config')).nextVideoPath !== chosen) throw Error('queue rollback')
     await checkpoint('queue-stable')
     phase = 6
-    const mode = (await scene()).mode
+    if (['single','double','repeat','refused'].includes(mode)) {
+      const readings=new Map()
+      const stop=await window.__TAURI__.event.listen('audit-sample',({payload})=>{
+        if(payload.sample.sequence===1) readings.set(payload.label,payload.sample)
+      })
+      const button=document.getElementById('btn-start-break-now')
+      await checkpoint('intent')
+      button.click()
+      expect(button.disabled && button.getAttribute('aria-busy')==='true')
+      await checkpoint('clicked')
+      if(mode==='repeat') {
+        await wait(260)
+        expect(button.disabled)
+        button.click()
+      }
+      if(mode==='refused') {
+        await until(async()=>{
+          const current=await scene()
+          if(!current.media || current.windows!==current.media.expectedScreens) return false
+          await scene('recover')
+          return current.media.readyScreens===current.media.expectedScreens
+        })
+      }
+      await status(s=>s.windows>0 && s.media?.expectedScreens===s.media?.readyScreens && !button.disabled)
+      const {media,windows}=await scene()
+      expect(windows===(mode==='single'?1:2) && media.videoPath===chosen)
+      await checkpoint('ready',windows)
+      await scene('sample',1)
+      await until(()=>readings.size===windows)
+      const data=[...readings.values()]
+      await checkpoint('source-sets',data.reduce((n,r)=>n+r.sourceSets,0))
+      await checkpoint('play-calls',data.reduce((n,r)=>n+r.plays,0))
+      expect(data.every(r=>r.correct && r.silent && r.sourceSets===1 && r.plays===(mode==='refused'?2:1)))
+      const fresh=await core.invoke('get_video_library_snapshot')
+      expect(fresh.nextVideoPath===snapshot.playableVideos[0])
+      await checkpoint('correct-screens',windows)
+      stop()
+      await close()
+      await checkpoint('done')
+      return
+    }
     if (mode === 'launch-failure' || mode === 'reset-during-open') {
       const opening = core.invoke('start_break_now_command').then(() => true, () => false)
       if (mode === 'reset-during-open') {
@@ -209,42 +292,11 @@
     await checkpoint('postponed-once')
     phase = 10
     if (snapshot.videos.length > 1) expect((await core.invoke('get_app_config')).nextVideoPath !== chosen)
-    const cycles = mode === 'cycles' ? 100 : ['files','complete'].includes(mode) ? snapshot.videos.length : 0
+    const cycles = mode === 'cycles' ? 100 : mode === 'files' ? snapshot.playableVideos.length : 0
     for (let i = 0; i < cycles; i++) {
       const predicted = (await core.invoke('get_video_library_snapshot')).nextVideoPath
-      const media = await start(predicted)
-      if (mode === 'complete') {
-        phase = 11
-        expect(media.breakStrategy === 'video' && media.videoDuration > 0)
-        const duration = Math.round(media.videoDuration * 1000)
-        await checkpoint('duration-ms',duration)
-        const started = performance.now()
-        let last = 0
-        let lastSample = started
-        let heartbeat = started
-        while (true) {
-          await wait(1000)
-          const { media: current, windows } = await scene()
-          expect(current?.sessionId === media.sessionId && current.videoPath === predicted)
-          expect(current.readyScreens === media.expectedScreens && windows === media.expectedScreens)
-          expect(current.muted && current.breakStrategy === 'video' && current.currentTime >= last)
-          if (current.completed) {
-            expect(current.paused && Math.abs(current.currentTime - media.videoDuration) < 0.3)
-            expect(performance.now()-started >= duration-2000)
-            await checkpoint('completed-ms',Math.round(current.currentTime*1000))
-            break
-          }
-          if (current.currentTime > last) lastSample = performance.now()
-          last = current.currentTime
-          expect(performance.now()-lastSample < 20000 && performance.now()-started < duration+90000)
-          if (performance.now()-heartbeat >= 30000) {
-            await checkpoint('position-ms',Math.round(last*1000))
-            heartbeat=performance.now()
-          }
-        }
-        await wait(1200)
-        await close('finish')
-      } else await close()
+      await start(predicted)
+      await close()
       await checkpoint('cycle',i+1)
     }
     await checkpoint('done')

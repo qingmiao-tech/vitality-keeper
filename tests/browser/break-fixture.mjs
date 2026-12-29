@@ -15,20 +15,30 @@ export async function openBreak(browser, options = {}) {
   const page = await browser.newPage({ viewport: { width, height } })
   page.setDefaultTimeout(5500)
   await page.addInitScript(({ url, language = 'zh-CN', label = 'left', strategy = 'video', paused = false,
-    muted = false, leader = null, reject = 0, source = true, fixed = 300000, strict = false }) => {
+    muted = false, leader = null, reject = 0, source = true, fixed = 300000, strict = false, holdFrame = false, holdRecovery = false }) => {
     const config = { language, autoCheckUpdatesEnabled:false, autostartEnabled:false }
     const state = { sessionId:13, revision:1, leader, readyScreens:0, expectedScreens:2, paused, muted,
       fullscreen:true, fullscreenFitMode:'contain', strict, canPostpone:!strict, completed:false,
       breakStrategy:strategy, breakDurationSeconds:fixed/1000, fixedRemainingMs:fixed, videoDuration:0,
       videoPath:source ? 'video.mp4' : '', reason:source ? null : 'media.allDisabled',
       currentTime:0, anchorRevision:0, anchorMs:0, sampledAtMs:0, controlRevision:0, loopIndex:0 }
-    const test = window.fixture = { state, handlers:{}, failures:[], actions:[], seeks:0, plays:0, closed:0 }
+    const test = window.fixture = { state, handlers:{}, failures:[], actions:[], seeks:0, plays:0, closed:0, calls:[], sources:0 }
+    if (holdFrame) HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      test.present = () => callback(performance.now(), {mediaTime:this.currentTime})
+      return 1
+    }
     addEventListener('error', e => test.failures.push(String(e.message)))
     addEventListener('unhandledrejection', e => test.failures.push(String(e.reason)))
     document.addEventListener('seeking', () => test.seeks++, true)
     const play = HTMLMediaElement.prototype.play
     HTMLMediaElement.prototype.play = function () {
       if (++test.plays <= reject) return Promise.reject(new DOMException('Blocked', 'NotAllowedError'))
+      if (holdRecovery && test.plays === 2) {
+        return new Promise((resolve,reject) => {
+          test.allowPlayback = () => play.call(this).then(resolve,reject)
+          test.denyPlayback = () => reject(new DOMException('Blocked','NotAllowedError'))
+        })
+      }
       return play.call(this)
     }
     test.emit = patch => test.handlers['break-media-state-changed']({payload: { ...state, ...patch }})
@@ -42,9 +52,10 @@ export async function openBreak(browser, options = {}) {
     window.__TAURI__ = {
       window:{getCurrentWindow:() => ({ label })},
       event:{listen:async (name, callback) => {test.handlers[name] = callback; return () => delete test.handlers[name]}},
-      core:{convertFileSrc:() => url, invoke:async (cmd, args) => {
+      core:{convertFileSrc:() => {test.sources++;return url}, invoke:async (cmd, args) => {
+        test.calls.push(cmd)
         if (cmd === 'get_app_config') return config
-        if (cmd === 'get_break_media_state') return { ...state }
+        if (cmd === 'get_break_media_state') return { ...state, language, copyStyle:'balanced' }
         if (cmd === 'close_breaks' || cmd === 'postpone_break') {test.closed++;return}
         if (cmd !== 'apply_break_media_intent_command') throw Error('Unknown command ' + cmd)
         const { sessionId, action } = args.request

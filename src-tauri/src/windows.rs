@@ -12,6 +12,13 @@ fn displays(app: &tauri::AppHandle) -> Result<Vec<Display>, String> {
     if list.is_empty() {
         return Err("home.failedDisplay".into());
     }
+    // A single-output fixture is available only in the hidden diagnostic build.
+    #[cfg(feature = "diagnostics")]
+    let list = if std::env::var("VK_TEST_MODE").as_deref() == Ok("single") {
+        list.into_iter().take(1).collect::<Vec<_>>()
+    } else {
+        list
+    };
     Ok(list
         .into_iter()
         .enumerate()
@@ -45,8 +52,18 @@ pub(super) fn opening(app: &tauri::AppHandle, ready: usize, total: usize) {
 }
 
 pub(super) fn publish(app: &tauri::AppHandle, media: &Media) {
+    publish_to_peers(app, media, None);
+}
+
+// The caller applies the command response. Sending the same snapshot back as
+// an event wastes a second full IPC delivery for every playback heartbeat.
+pub(super) fn publish_to_peers(app: &tauri::AppHandle, media: &Media, caller: Option<&str>) {
+    if caller.is_some() && media.expected_screens <= 1 {
+        return;
+    }
     let _=app.emit_filter("break-media-state-changed",media,|target| {
-        matches!(target,tauri::EventTarget::WebviewWindow{label} | tauri::EventTarget::Webview{label} if label.starts_with("break_window_"))
+        matches!(target,tauri::EventTarget::AnyLabel{label} | tauri::EventTarget::WebviewWindow{label} | tauri::EventTarget::Webview{label}
+            if label.starts_with("break_window_") && Some(label.as_str())!=caller)
     });
 }
 
@@ -114,42 +131,9 @@ fn builder<'a>(
         .focused(false);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.transparent(true);
+    #[cfg(feature = "diagnostics")]
+    let builder = builder.initialization_script(diagnostics::probe());
     builder
-}
-
-fn build(app: &tauri::AppHandle, id: u64, label: &str) -> Result<tauri::WebviewWindow, String> {
-    // Share only the environment, not a controller, DOM or video. WebView2 is
-    // apartment-bound: acquire it and create the controller on the same UI thread.
-    #[cfg(windows)]
-    if let Some(main) = app.get_webview_window("main") {
-        let handle = app.clone();
-        let label = label.to_string();
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        main.with_webview(move |webview| {
-            let created = if authorized(&handle, id, &label) {
-                builder(&handle, &label)
-                    .with_environment(webview.environment())
-                    .build()
-                    .map_err(|_| "home.failedDisplay".to_owned())
-            } else {
-                Err("break.expired".into())
-            };
-            if let Err(std::sync::mpsc::SendError(Ok(late))) = tx.send(created) {
-                let _ = late.destroy();
-            }
-        })
-        .map_err(|_| "home.failedDisplay")?;
-        // Only the blocking window worker waits. Never wait on the UI thread.
-        return rx
-            .recv_timeout(Duration::from_secs(12))
-            .map_err(|_| "home.failedDisplay")?;
-    }
-    if !authorized(app, id, label) {
-        return Err("break.expired".into());
-    }
-    builder(app, label)
-        .build()
-        .map_err(|_| "home.failedDisplay".into())
 }
 
 #[cfg(windows)]
@@ -204,13 +188,7 @@ fn verify_client_bounds(
     Ok(())
 }
 
-fn create(
-    app: &tauri::AppHandle,
-    id: u64,
-    monitor: &Display,
-    label: &str,
-    focus: bool,
-) -> Result<(), String> {
+fn create(app: &tauri::AppHandle, id: u64, monitor: &Display, label: &str) -> Result<(), String> {
     if !authorized(app, id, label) {
         return Err("break.expired".into());
     }
@@ -223,59 +201,87 @@ fn create(
     }
     #[cfg(feature = "diagnostics")]
     diagnostics::trace("creating", id);
-    let window = build(app, id, label)?;
+    // Already on the blocking window worker. Never call build() from a
+    // with_webview event handler: on Windows that can stall the WebView2 pump.
+    if !authorized(app, id, label) {
+        return Err("break.expired".into());
+    }
+    let window = builder(app, label)
+        .build()
+        .map_err(|_| "home.failedDisplay")?;
     #[cfg(feature = "diagnostics")]
     diagnostics::trace("created", id);
-    apply_app_icon_to_window(app, &window);
-    #[cfg(feature = "diagnostics")]
-    diagnostics::trace("window-icon", id);
-    let result = (|| {
-        window
-            .set_position(PhysicalPosition::new(monitor.x, monitor.y))
-            .map_err(|_| "home.failedDisplay")?;
-        #[cfg(feature = "diagnostics")]
-        diagnostics::trace("positioned", id);
-        window
-            .set_size(PhysicalSize::new(monitor.width, monitor.height))
-            .map_err(|_| "home.failedDisplay")?;
-        #[cfg(feature = "diagnostics")]
-        diagnostics::trace("sized", id);
-        #[cfg(windows)]
-        verify_client_bounds(&window, monitor)?;
-        if !authorized(app, id, label) {
-            return Err("break.expired");
+    let handle = app.clone();
+    let display = monitor.clone();
+    // Queue a short placement task immediately after this window's create request.
+    // Do not block the window worker on synchronous geometry round trips before
+    // it has even dispatched the remaining displays. Build stays off the UI thread.
+    let dispatched = app.run_on_main_thread(move || {
+        let label = window.label();
+        if present(&handle, id, &display, &window).is_err() {
+            on_destroyed(&handle, label);
+            destroy(&handle, label);
         }
-        #[cfg(feature = "diagnostics")]
-        if window.is_visible().unwrap_or(true) {
+    });
+    if dispatched.is_err() {
+        destroy(app, label);
+        return Err("home.failedDisplay".into());
+    }
+    Ok(())
+}
+
+fn present(
+    app: &tauri::AppHandle,
+    id: u64,
+    monitor: &Display,
+    window: &tauri::WebviewWindow,
+) -> Result<(), &'static str> {
+    let label = window.label();
+    if !authorized(app, id, label) {
+        return Err("break.expired");
+    }
+    apply_app_icon_to_window(app, window);
+    window
+        .set_position(PhysicalPosition::new(monitor.x, monitor.y))
+        .map_err(|_| "home.failedDisplay")?;
+    window
+        .set_size(PhysicalSize::new(monitor.width, monitor.height))
+        .map_err(|_| "home.failedDisplay")?;
+    #[cfg(windows)]
+    verify_client_bounds(window, monitor)?;
+    let state = app.state::<RuntimeState>();
+    if !authorized(app, id, label) {
+        return Err("break.expired");
+    }
+    #[cfg(feature = "diagnostics")]
+    if window.is_visible().unwrap_or(true) {
+        return Err("home.failedDisplay");
+    }
+    if !cfg!(feature = "diagnostics") {
+        window.show().map_err(|_| "home.failedDisplay")?;
+        #[cfg(windows)]
+        if !window.is_visible().unwrap_or(false) {
             return Err("home.failedDisplay");
         }
-        if !cfg!(feature = "diagnostics") {
-            window.show().map_err(|_| "home.failedDisplay")?;
-            #[cfg(windows)]
-            if !window.is_visible().unwrap_or(false) {
-                return Err("home.failedDisplay");
-            }
-            if focus {
-                let _ = window.set_focus();
-            }
-        }
-        let state = app.state::<RuntimeState>();
+    }
+    let first = {
         let mut flow = state.flow.lock().unwrap();
-        let s = flow
+        let session = flow
             .current
             .as_mut()
             .filter(|s| s.media.session_id == id && s.screens.contains_key(label))
             .ok_or("break.expired")?;
-        s.shown(label);
-        #[cfg(feature = "diagnostics")]
-        diagnostics::trace("shown", id);
-        state.ready.notify_waiters();
-        Ok(())
-    })();
-    if result.is_err() {
-        destroy(app, label);
+        let first = !session.roster.slots.values().any(|slot| slot.shown);
+        session.shown(label);
+        first
+    };
+    if first && !cfg!(feature = "diagnostics") {
+        let _ = window.set_focus();
     }
-    result.map_err(String::from)
+    #[cfg(feature = "diagnostics")]
+    diagnostics::trace("shown", id);
+    state.ready.notify_waiters();
+    Ok(())
 }
 
 pub(super) fn on_destroyed(app: &tauri::AppHandle, label: &str) {
@@ -295,6 +301,7 @@ pub(super) fn on_destroyed(app: &tauri::AppHandle, label: &str) {
         s.snapshot(now)
     };
     publish(app, &snapshot);
+    state.ready.notify_waiters();
     state.wake.notify_one();
 }
 
@@ -303,7 +310,7 @@ fn reconcile(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String
     #[cfg(feature = "diagnostics")]
     diagnostics::trace("enumerated", id);
     let state = app.state::<RuntimeState>();
-    let (plan, mut shown, total, changed, existing) = {
+    let (plan, shown, total, changed, existing) = {
         let mut flow = state.flow.lock().unwrap();
         let s = flow
             .current
@@ -351,10 +358,11 @@ fn reconcile(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String
     }
     if let Some(snapshot) = changed {
         publish(app, &snapshot);
+        state.ready.notify_waiters();
     }
     for (display, label) in plan.open {
-        match create(app, id, &display, &label, shown == 0) {
-            Ok(()) => shown += 1,
+        match create(app, id, &display, &label) {
+            Ok(()) => {}
             Err(error) if error == "break.expired" => return Err(error),
             Err(_) => on_destroyed(app, &label),
         }
@@ -378,7 +386,7 @@ fn attempt(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String> 
     }
     let result = reconcile(app, id, manual);
     let now = Clock::now().mono_ms;
-    let (notice, abort, changed) = {
+    let (notice, abort, completed) = {
         let mut flow = runtime.flow.lock().unwrap();
         let Some(s) = flow.current.as_mut().filter(|s| s.media.session_id == id) else {
             return Ok(());
@@ -389,7 +397,10 @@ fn attempt(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String> 
         let expired = result.as_ref().err().map(String::as_str) == Some("break.expired");
         let exhausted = s.roster.slots.values().any(|slot| {
             slot.attempts >= 3
-                && (!slot.shown || s.screens.get(&slot.label) == Some(&ScreenState::Failed))
+                && matches!(
+                    s.screens.get(&slot.label),
+                    Some(ScreenState::Unavailable | ScreenState::Failed)
+                )
         });
         let none_visible = !s.roster.slots.values().any(|slot| slot.shown);
         let no_ready_ms = if s.media.ready_screens == 0 && !s.media.completed {
@@ -416,7 +427,7 @@ fn attempt(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String> 
             s.roster.warned = false;
             s.roster.exhausted = false;
         }
-        (warning, abort, s.snapshot(now))
+        (warning, abort, s.media.completed)
     };
     if abort {
         abort_start(app, id);
@@ -432,13 +443,8 @@ fn attempt(app: &tauri::AppHandle, id: u64, manual: bool) -> Result<(), String> 
     if let Some(key) = notice {
         warning(app, key, false);
     }
-    if changed.completed {
+    if completed {
         runtime.ready.notify_waiters();
-    }
-    if changed.expected_screens != changed.ready_screens && !changed.completed {
-        opening(app, changed.ready_screens, changed.expected_screens);
-    } else if manual {
-        opening(app, 0, 0);
     }
     Ok(())
 }
@@ -539,6 +545,9 @@ pub(super) async fn start(app: tauri::AppHandle, reserved: Option<u64>) -> Resul
     runtime.wake.notify_one();
     let start = Clock::now().mono_ms;
     loop {
+        // Subscribe before reading the state so an acknowledgement racing the
+        // lock cannot be missed. No 250 ms polling while a display is pending.
+        let changed = runtime.ready.notified();
         let (ok, some_ready) = {
             let flow = runtime.flow.lock().unwrap();
             let Some(s) = flow.current.as_ref().filter(|s| s.media.session_id == id) else {
@@ -558,7 +567,7 @@ pub(super) async fn start(app: tauri::AppHandle, reserved: Option<u64>) -> Resul
             return Ok(());
         }
         let elapsed = Clock::now().mono_ms.saturating_sub(start);
-        if some_ready && elapsed > 3000 {
+        if some_ready && elapsed >= 3000 {
             warning(&app, "home.incomplete", false);
             return Ok(());
         }
@@ -566,7 +575,12 @@ pub(super) async fn start(app: tauri::AppHandle, reserved: Option<u64>) -> Resul
             abort_start(&app, id);
             return Err("home.launchFailed".into());
         }
-        let _ = tokio::time::timeout(Duration::from_millis(250), runtime.ready.notified()).await;
+        let deadline = if some_ready { 3000 } else { OPEN_TIMEOUT_MS };
+        let _ = tokio::time::timeout(
+            Duration::from_millis(deadline.saturating_sub(elapsed)),
+            changed,
+        )
+        .await;
     }
 }
 

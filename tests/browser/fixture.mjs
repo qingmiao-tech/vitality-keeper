@@ -8,7 +8,8 @@ const { chromium } = require(process.env.VK_PLAYWRIGHT || 'playwright')
 
 export async function launch() {
   return chromium.launch({
-    channel: process.env.VK_BROWSER_CHANNEL || undefined,
+    channel: process.env.VK_BROWSER_EXECUTABLE ? undefined : process.env.VK_BROWSER_CHANNEL || undefined,
+    executablePath: process.env.VK_BROWSER_EXECUTABLE || undefined,
     headless: true,
     args: ['--mute-audio', '--disable-background-networking', '--no-first-run', '--disable-component-update']
   })
@@ -81,7 +82,9 @@ export async function openDashboard(browser, { count = 7, language = 'zh-CN', wi
           }
           case 'set_next_video_path': return save({nextVideoPath:args.videoPath})
           case 'update_app_config': return save(args.config)
-          case 'start_break_now_command': return new Promise(resolve => setTimeout(resolve, api.delay))
+          case 'start_break_now_command':
+            if (window.beginTrial) return window.beginTrial(app.nextVideoPath)
+            return new Promise(resolve => setTimeout(resolve, api.delay))
           case 'control_window': {
             api.windowOps ??= []
             api.windowOps.push(args.action)

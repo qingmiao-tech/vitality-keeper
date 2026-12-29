@@ -3,8 +3,16 @@ use super::*;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-pub(super) const IDENTIFIER: &str = "com.kingmo.vitality-keeper.nativeqa";
+pub(super) const IDENTIFIER: &str = "com.kingmo.vitality-keeper.nativeqa.x07";
 static START: OnceLock<Instant> = OnceLock::new();
+
+pub(super) fn probe() -> String {
+    let refuse = std::env::var("VK_TEST_MODE").as_deref() == Ok("refused");
+    format!(
+        "window.vkRefuseOnce={refuse};\n{}",
+        include_str!("../../tests/native/probe.js")
+    )
+}
 
 pub(super) fn install(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     START.get_or_init(Instant::now);
@@ -23,6 +31,8 @@ pub(super) fn isolate(app: &tauri::AppHandle, mut config: AppConfig) -> Result<A
         config.video_source = path.into_string().map_err(|_| "Invalid test source")?;
     }
     config.strict_mode = false;
+    config.natural_breaks_enabled = false;
+    config.dnd_enabled = false;
     config.fullscreen = true;
     config.break_strategy = if std::env::var("VK_TEST_MODE").as_deref() == Ok("fixed") {
         "fixed"
@@ -84,11 +94,24 @@ pub(super) async fn audit_scene(
     let label = match action.as_str() {
         "status" => None,
         "sample" => {
+            let expected =
+                serde_json::to_string(&media.as_ref().ok_or("missing session")?.video_path)
+                    .map_err(|_| "invalid source")?;
             let sequence = sequence.ok_or("missing sequence")?;
             for name in &labels {
                 let view = app.get_webview_window(name).ok_or("missing test view")?;
-                view.eval(format!("window.vitalityQAProbe?.({sequence})"))
+                view.eval(format!("window.vitalityQAProbe?.({sequence},{expected})"))
                     .map_err(|_| "cannot sample")?;
+            }
+            None
+        }
+        "recover" => {
+            for label in &labels {
+                let page = app.get_webview_window(label).ok_or("missing test view")?;
+                page.eval(
+                    "document.querySelector('#audio-recover-overlay:not([hidden])')?.click()",
+                )
+                .map_err(|_| "retry failed")?;
             }
             None
         }
@@ -142,4 +165,36 @@ pub(super) fn audit_sample(
             serde_json::json!({"label":window.label(),"sample":sample}),
         );
     }
+}
+
+// Only timing, window serial, range and status are traced. No URL
+// or media path is retained, and repeated byte ranges are not decoder counts.
+pub(super) fn trace_media(label: &str, response: &tauri::http::Response<Vec<u8>>) {
+    if !matches!(
+        std::env::var("VK_TEST_MODE").as_deref(),
+        Ok("single" | "double" | "repeat" | "refused")
+    ) {
+        return;
+    }
+    let serial = label
+        .rsplit('_')
+        .next()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or_default();
+    let start = response
+        .headers()
+        .get(tauri::http::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("bytes "))
+        .and_then(|v| v.split_once('-'))
+        .and_then(|(v, _)| v.parse::<u64>().ok())
+        .unwrap_or_default();
+    println!(
+        "VK_RANGE {} {} {} {} {}",
+        START.get().unwrap().elapsed().as_millis(),
+        serial,
+        start,
+        response.body().len(),
+        response.status().as_u16()
+    );
 }

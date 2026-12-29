@@ -127,3 +127,57 @@ test('fullscreen covers every corner and the visible status, controls and time n
     assert.notEqual(blur,'none')
   }
 })
+
+test('presentation, not an advancing clock, acknowledges a selected clip exactly once', async t => {
+  const page=await open(t,{holdFrame:true,language:'ar',muted:true})
+  await page.waitForFunction(()=>document.querySelector('video').currentTime > 0.35)
+  const early=await page.evaluate(()=>({calls:fixture.calls,ready:fixture.state.readyScreens,lang:document.documentElement.lang}))
+  assert.deepEqual(early,{calls:['get_break_media_state'],ready:0,lang:'ar'})
+  await page.evaluate(()=>{
+    fixture.present()
+    fixture.present()
+    for(let i=0;i<100;i++) fixture.emit({revision:1})
+  })
+  await playing(page)
+  assert.deepEqual(await page.evaluate(()=>[fixture.actions.filter(a=>a.kind==='ready').length,fixture.sources,fixture.plays]),[1,1,1])
+})
+
+test('a paused screen ignores duplicate updates and does not repaint its clock for volume or layout',async t=>{
+  const page=await open(t,{muted:true})
+  await playing(page)
+  await page.click('#btn-toggle-play')
+  await page.waitForFunction(()=>document.querySelector('video').paused)
+  const mutations=await page.evaluate(async()=>{
+    const track=document.querySelector('.progress-fill')
+    const clock=document.getElementById('countdown-value')
+    const observer=new MutationObserver(()=>{})
+    observer.observe(track,{attributes:true})
+    observer.observe(clock,{childList:true,subtree:true,characterData:true})
+    for(let n=0;n<100;n++) {
+      fixture.change({muted:!fixture.state.muted},true)
+      fixture.emit({revision:1})
+    }
+    document.getElementById('btn-toggle-fullscreen').click()
+    const result=observer.takeRecords().length
+    observer.disconnect()
+    return result
+  })
+  assert.equal(mutations,0)
+  assert.equal(await page.evaluate(()=>fixture.sources),1)
+})
+
+test('an in-flight retry absorbs 100 clicks without blocking a real retry after failure', async t=>{
+  const page=await open(t,{reject:1,holdRecovery:true,muted:true})
+  await page.waitForSelector('#audio-recover-overlay')
+  const during=await page.evaluate(()=>{
+    const recovery=document.getElementById('audio-recover-overlay')
+    for(let i=0;i<100;i++) recovery.click()
+    return [fixture.plays, fixture.sources, recovery.getAttribute('aria-busy')]
+  })
+  assert.deepEqual(during,[2,1,'true'])
+  await page.evaluate(()=>fixture.denyPlayback())
+  await page.waitForFunction(()=>!document.getElementById('audio-recover-overlay').disabled)
+  await page.click('#audio-recover-overlay')
+  await playing(page)
+  assert.deepEqual(await page.evaluate(()=>[fixture.plays,fixture.sources,fixture.actions.filter(a=>a.kind==='ready').length]),[3,1,1])
+})

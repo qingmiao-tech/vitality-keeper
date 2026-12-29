@@ -63,17 +63,18 @@ impl Session {
                     && !self.media.completed
                     && !self.media.video_path.is_empty()
                     && now.saturating_sub(self.last_progress_ms) > 20_000;
-                let failed = !slot.shown
-                    || state == Some(&ScreenState::Failed)
+                let failed = matches!(state, Some(ScreenState::Unavailable | ScreenState::Failed))
                     || timed_out
                     || silent_leader;
                 if !failed {
                     continue;
                 }
                 if !manual && (slot.attempts >= 3 || age < 1500) {
-                    if silent_leader && slot.attempts >= 3 {
+                    if (silent_leader || timed_out) && slot.attempts >= 3 {
                         let label = slot.label.clone();
-                        self.fail(&label, "stall", now);
+                        // Stop reporting a permanently silent page as still opening.
+                        // Keep the healthy displays and allow an explicit retry.
+                        self.lost(&label,now);
                         plan.close.push(label);
                     }
                     continue;
@@ -125,6 +126,9 @@ impl Session {
     }
 
     pub fn lost(&mut self, label: &str, now: u64) -> bool {
+        if self.screens.get(label) == Some(&ScreenState::Unavailable) {
+            return false;
+        }
         let Some(slot) = self
             .roster
             .slots
@@ -184,6 +188,7 @@ mod tests {
         let initial = s.plan(&monitors, 0, false);
         let first = &initial.open[0].1;
         let second = &initial.open[1].1;
+        assert!(s.lost(first, 1));
         s.shown(second);
         s.apply(
             second,
@@ -248,6 +253,7 @@ mod tests {
         let mut labels = Vec::new();
         for i in 0..3 {
             let plan = s.plan(&monitors, i * 2100, false);
+            assert!(s.lost(&plan.open[0].1, i * 2100 + 10));
             labels.push(plan.open[0].1.clone());
         }
         assert!(s.plan(&monitors, 10_000, false).open.is_empty());
@@ -258,5 +264,46 @@ mod tests {
             assert!(!s.lost(&old, 11_000));
         }
         assert_eq!(s.media.expected_screens, 1);
+    }
+    #[test]
+    fn queued_windows_are_not_mistaken_for_unavailable_monitors() {
+        let mut s = session();
+        let monitors = [display(0), display(-1920)];
+        let opening = s.plan(&monitors, 0, false);
+        assert_eq!(opening.open.len(), 2);
+        assert!(s.plan(&monitors, 2100, false).open.is_empty());
+        assert!(s.plan(&monitors, 2200, true).open.is_empty());
+        let label = &opening.open[0].1;
+        assert!(s.lost(label, 2500));
+        assert!(!s.lost(label, 2600));
+        let retry = s.plan(&monitors, 3000, false);
+        assert_eq!(retry.open.len(), 1);
+        assert_eq!(retry.open[0].0, monitors[0]);
+        assert!(s.plan(&monitors, 11_999, false).open.is_empty());
+        let late = s.plan(&monitors, 12_000, false);
+        assert_eq!(late.open.len(), 1);
+        assert_eq!(late.open[0].0, monitors[1]);
+    }
+    #[test]
+    fn a_never_acknowledged_output_becomes_unavailable_until_manual_retry(){
+        let mut s=session();
+        let outputs=[display(0),display(-1920)];
+        let initial=s.plan(&outputs,0,false);
+        let healthy=&initial.open[0].1;
+        s.shown(healthy);
+        s.apply(healthy,Intent{session_id:4,action:Action::Ready{position:0.,duration:60.}},10);
+        s.media.paused=true;
+        for i in 1..=2 {
+            let retry=s.plan(&outputs,i*12_000,false);
+            assert_eq!(retry.open.len(),1);
+            assert_eq!(retry.open[0].0,outputs[1]);
+        }
+        let exhausted=s.plan(&outputs,36_000,false);
+        assert!(exhausted.open.is_empty());
+        assert_eq!(exhausted.close.len(),1);
+        assert_eq!(s.screens.get(&exhausted.close[0]),Some(&ScreenState::Unavailable));
+        assert_eq!(s.media.leader.as_ref(),Some(healthy));
+        assert_eq!(s.media.ready_screens,1);
+        assert_eq!(s.plan(&outputs,36_001,true).open.len(),1);
     }
 }

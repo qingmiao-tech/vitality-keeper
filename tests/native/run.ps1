@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Source,
-    [ValidateSet('smoke','missing','files','cycles','complete','fixed','launch-failure','reset-during-open','cursor-delay','controls')]
+    [ValidateSet('smoke','missing','files','cycles','complete','fixed','launch-failure','reset-during-open','cursor-delay','controls','single','double','refused','repeat')]
     [string]$Mode='smoke',
     [string]$TargetDir=(Join-Path $env:TEMP 'vitality-native-validation'),
     [switch]$SkipBuild,
@@ -18,7 +18,7 @@ $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $env:VK_TEST_SOURCE=(Resolve-Path -LiteralPath $Source).Path
 $env:VK_TEST_MODE=$Mode
 $env:CARGO_TARGET_DIR=[IO.Path]::GetFullPath($TargetDir)
-$env:TAURI_CONFIG='{"identifier":"com.kingmo.vitality-keeper.nativeqa","productName":"Vitality QA","app":{"windows":[{"label":"main","url":"dashboard.html","visible":false,"width":1024,"height":720,"decorations":false,"title":"Vitality QA"}]}}'
+$env:TAURI_CONFIG='{"identifier":"com.kingmo.vitality-keeper.nativeqa.x07","productName":"Vitality QA","app":{"windows":[{"label":"main","url":"dashboard.html","visible":false,"width":1024,"height":720,"decorations":false,"title":"Vitality QA"}]}}'
 if (!$SkipBuild) {
     $options=@('build','--manifest-path',(Join-Path $root 'src-tauri/Cargo.toml'),'--release','--locked','--features','diagnostics,tauri/custom-protocol')
     if ($Offline) { $options+='--offline' }
@@ -26,19 +26,25 @@ if (!$SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw 'Native QA build failed' }
 }
 $binary=(Resolve-Path -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release/vitality-keeper.exe')).Path
-if (!(rg -a -o -F 'com.kingmo.vitality-keeper.nativeqa' $binary) -or !(rg -a -o -F 'audit_checkpoint' $binary)) {
+if (!(rg -a -o -F 'com.kingmo.vitality-keeper.nativeqa.x07' $binary) -or !(rg -a -o -F 'audit_checkpoint' $binary)) {
     throw 'Not a diagnostics build'
 }
 if (Get-Process -Name 'vitality-keeper' -ErrorAction SilentlyContinue | Where-Object Path -eq $binary) {
     throw 'Another validation is running'
 }
+if (!$SkipBuild -and (Get-Headroom) -lt 3072) {throw 'Insufficient headroom after compilation, no test window started'}
 $logs=Join-Path $env:CARGO_TARGET_DIR ('reports/'+$Mode+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
 $null=New-Item -ItemType Directory -Path $logs
 $out=Join-Path $logs 'qa.log'
 $err=Join-Path $logs 'webview.log'
 $resources=Join-Path $logs 'resources.csv'
 if (!$TimeoutSeconds) { $TimeoutSeconds=if ($Mode -eq 'complete') {10800} elseif ($Mode -eq 'cycles') {600} else {150} }
-$p=Start-Process -FilePath $binary -WindowStyle Hidden -WorkingDirectory $root -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+# A previous WebView2 instance may still own its folder while shutting down.
+# Only the hidden child receives this override, never the user's installed app.
+$profilePath=Join-Path $logs 'webview-data'
+$overrides=@{ WEBVIEW2_USER_DATA_FOLDER=$profilePath }
+if (!(Get-Command Start-Process).Parameters.ContainsKey('Environment')) {throw 'Use PowerShell 7.4 or later for isolated desktop checks'}
+$p=Start-Process -FilePath $binary -WindowStyle Hidden -WorkingDirectory $root -PassThru -RedirectStandardOutput $out -RedirectStandardError $err -Environment $overrides
 function Measure-ProcessTree([int]$RootId) {
     $all=@(Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$RootId OR Name LIKE 'msedgewebview2%'" -Property IDProcess,CreatingProcessID,PrivateBytes,WorkingSetPrivate,HandleCount,ThreadCount)
     $tree=[Collections.Generic.HashSet[uint32]]::new()
@@ -91,6 +97,14 @@ if ($Mode -eq 'complete') {
 if ($Mode -eq 'fixed') {
     $count=[int](($lines -match ' ready ')[0].Split(' ')[3])
     if (!$count -or @($lines -match ' stopped ').Count -ne $count) {throw 'Not all fixed timers stopped playback'}
+}
+if ($Mode -in @('single','double','refused','repeat')) {
+    $screens=if ($Mode -eq 'single') {1} else {2}
+    foreach ($event in @('start-command','cursor-write','selected','correct-screens')) {
+        if (@($lines -match " $event ").Count -ne 1) {throw "Unexpected count for $event"}
+    }
+    if (@($lines -match ' ready-request ').Count -ne $screens -or !($lines -match " correct-screens $screens$")) {throw 'Missing screen acknowledgement'}
+    $lines | Where-Object {$_ -match ' (intent|ready-request|correct-screens|source-sets|play-calls|clicked|cursor-write) '}
 }
 if ($Mode -eq 'controls') {
     foreach ($event in @('drift-ms','control-ms')) {

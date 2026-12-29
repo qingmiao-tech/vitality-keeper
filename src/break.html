@@ -5,10 +5,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>筑基休息中 - 元气守恒</title>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="theme.css">
     <script src="icon-fallback.js"></script>
     <script src="i18n.js"></script>
-    <script src="app-config.js"></script>
     <style>
         /* Specific overrides for Break Window */
         html,
@@ -58,6 +57,10 @@
             z-index: 2;
             transition: all 0.4s ease-in-out;
         }
+
+        /* Place the first frame directly at its final size. User-initiated
+           fullscreen changes retain the normal transition. */
+        .ritual-overlay.preparing .media-vessel { transition: none; }
 
         .media-vessel.fullscreen {
             position: fixed;
@@ -302,7 +305,7 @@
 
 <body>
 
-    <div class="ritual-overlay">
+    <div class="ritual-overlay preparing">
 
         <!-- Top Header -->
         <header class="ritual-header">
@@ -315,7 +318,7 @@
             <div id="video-placeholder"
                 style="width:100%; height:100%; display:flex; flex-direction:column; gap:16px; align-items:center; justify-content:center; background:#1e293b; color:#94a3b8; text-align:center; padding:32px;">
                 <i data-lucide="play-circle" style="width:64px; height:64px; opacity:0.5;"></i>
-                <p data-i18n="break.noVideoFallback">当前没有可播放的视频，本轮将按固定时长完成休息。</p>
+                <p data-i18n="break.loading">正在准备视频…</p>
             </div>
             <!-- Audio Recovery Notification -->
             <button type="button" id="audio-recover-overlay" hidden

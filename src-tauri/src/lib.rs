@@ -437,6 +437,13 @@ async fn start_break_now_command(
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
     main_only(&window)?;
+    #[cfg(feature = "diagnostics")]
+    {
+        diagnostics::trace("start-command", 1);
+        if std::env::var("VK_TEST_MODE").as_deref() == Ok("repeat") {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+    }
     break_windows::start(app, None).await
 }
 
@@ -460,11 +467,21 @@ fn verify_window(
     Ok(())
 }
 
+// Immutable presentation settings travel on initial readback only, never on progress events.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BreakBootstrap {
+    #[serde(flatten)]
+    media: session::Media,
+    language: String,
+    copy_style: String,
+}
+
 #[tauri::command]
 async fn get_break_media_state(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, RuntimeState>,
-) -> Result<session::Media, String> {
+) -> Result<BreakBootstrap, String> {
     // A page may load while its physical window is still being positioned. Do not
     // allow a hidden or failed attempt to select the leader or consume the queue.
     let until = tokio::time::Instant::now() + Duration::from_secs(12);
@@ -475,7 +492,11 @@ async fn get_break_media_state(
             let session = flow.current.as_ref().ok_or("break.expired")?;
             verify_window(session, &window, session.media.session_id)?;
             if session.is_shown(window.label()) {
-                return Ok(session.snapshot(Clock::now().mono_ms));
+                return Ok(BreakBootstrap {
+                    media: session.snapshot(Clock::now().mono_ms),
+                    language: session.language.clone(),
+                    copy_style: session.copy_style.clone(),
+                });
             }
         }
         tokio::time::timeout_at(until, changed)
@@ -501,6 +522,10 @@ async fn apply_break_media_intent_command(
         }
         let before = s.media.ready_screens;
         let now = Clock::now().mono_ms;
+        #[cfg(feature = "diagnostics")]
+        if matches!(request.action, session::Action::Ready { .. }) {
+            diagnostics::trace("ready-request", id);
+        }
         let result = s.apply(window.label(), request, now);
         let snapshot = s.snapshot(now);
         if result.advance.is_some() {
@@ -510,7 +535,7 @@ async fn apply_break_media_intent_command(
         (result, snapshot, changed)
     };
     if outcome.changed {
-        break_windows::publish(&app, &snapshot);
+        break_windows::publish_to_peers(&app, &snapshot, Some(window.label()));
         if ready_changed || snapshot.completed {
             if snapshot.ready_screens == snapshot.expected_screens || snapshot.completed {
                 break_windows::opening(&app, 0, 0);
@@ -525,6 +550,8 @@ async fn apply_break_media_intent_command(
         // The other displays may acknowledge readiness immediately. Only future
         // cursor readers wait for this write, even if the originating view closes.
         tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(feature = "diagnostics")]
+            diagnostics::trace("cursor-write", id);
             #[cfg(feature = "diagnostics")]
             if std::env::var("VK_TEST_MODE").as_deref() == Ok("cursor-delay") {
                 diagnostics::trace("write-held", id);
@@ -862,30 +889,13 @@ async fn set_quiet_hours(
     .await
 }
 
-#[derive(Serialize)]
-#[serde(untagged, rename_all_fields = "camelCase")]
-enum ConfigView {
-    Dashboard(std::sync::Arc<AppConfig>),
-    Break {
-        language: String,
-        copy_style: String,
-    },
-}
-
 #[tauri::command]
 fn get_app_config(
     window: tauri::WebviewWindow,
     state: tauri::State<AppConfigState>,
-) -> Result<ConfigView, String> {
-    let config = state.snapshot();
-    match window.label() {
-        "main" => Ok(ConfigView::Dashboard(config)),
-        label if label.starts_with("break_window_") => Ok(ConfigView::Break {
-            language: config.language.clone(),
-            copy_style: config.copy_style.clone(),
-        }),
-        _ => Err("settings.denied".into()),
-    }
+) -> Result<std::sync::Arc<AppConfig>, String> {
+    main_only(&window)?;
+    Ok(state.snapshot())
 }
 
 #[tauri::command]
@@ -1224,11 +1234,16 @@ pub fn run() {
                 } else {
                     (String::new(), None)
                 };
-                responder.respond(media_protocol::serve_scoped(
+                let response = media_protocol::serve_scoped(
                     &request,
                     std::path::Path::new(&grant),
                     only.as_deref().map(std::path::Path::new),
-                ));
+                );
+                #[cfg(feature = "diagnostics")]
+                if caller.starts_with("break_window_") {
+                    diagnostics::trace_media(&caller, &response);
+                }
+                responder.respond(response);
             });
         })
         .plugin(tauri_plugin_dialog::init())
