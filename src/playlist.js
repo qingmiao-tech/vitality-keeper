@@ -1,5 +1,5 @@
 (() => {
-  function createPlaylist({ t, readSnapshot, getConfig, syncConfig, save, choose, selectSource, showError, setCount, setIssue, formatDuration, mediaUrl }) {
+  function createPlaylist({ t, readSnapshot, getConfig, syncConfig, visible, save, choose, selectSource, showError, setCount, setIssue, formatDuration, mediaUrl }) {
     const panel = document.getElementById('tab-media')
     const list = document.getElementById('video-playlist')
     const preview = document.getElementById('next-video-preview')
@@ -15,7 +15,7 @@
     let dirty = true
     let generation = 0
 
-    const active = () => !document.hidden && panel.style.display !== 'none'
+    const active = () => visible() && panel.style.display !== 'none'
     const filename = path => path.split(/[\\/]/).pop() || path
     const issueKey = issue => ({
       missing: 'media.missing', unavailable: 'media.unavailable', empty: 'media.noneMatched',
@@ -271,10 +271,6 @@
       document.getElementById(id).addEventListener('click', () => void mutate(() => selectSource(directory)))
     }
     document.getElementById('btn-refresh-library').addEventListener('click', () => void refresh())
-    document.addEventListener('visibilitychange', () => {
-      if (active()) void refresh()
-      else suspend()
-    })
     return { refresh, suspend, changed }
   }
 

@@ -514,7 +514,12 @@
         let timerStatus = null
         let playlist = null
         let libraryIssue = null
-        let videoCount = 0
+        let videoCount = null
+        let countGeneration = 0
+        let nativeVisible = true
+        let wasVisible = !document.hidden
+        const visible = () => nativeVisible && !document.hidden
+        const homeVisible = () => visible() && document.getElementById('nav-home').classList.contains('active')
         const DEFAULT_RESET_CYCLE_SHORTCUT = configApi.defaults.resetCycleShortcut
         let shortcutCaptureActive = false
         let shortcutDraft = ''
@@ -642,7 +647,31 @@
 
         function setVideoCountDisplay(count) {
             videoCount = count
-            document.getElementById('video-count-display').textContent = t('media.count', { count })
+            document.getElementById('video-count-display').textContent = count == null ? '...' : t('media.count', { count })
+        }
+
+        async function loadVisibleCount() {
+            if (!homeVisible() || videoCount != null) return
+            const token = ++countGeneration
+            const sourcePath = currentConfig.videoSource
+            try {
+                const count = sourcePath ? await invoke('get_video_count', { sourcePath }) : 0
+                if (token === countGeneration && currentConfig.videoSource === sourcePath) setVideoCountDisplay(count)
+            } catch (error) {
+                if (token === countGeneration && homeVisible()) showError(error)
+            }
+        }
+
+        function updateVisibility() {
+            const active = visible()
+            if (active === wasVisible) return
+            wasVisible = active
+            if (!active) playlist?.suspend()
+            else if (document.getElementById('nav-media').classList.contains('active')) void playlist?.refresh()
+            if (timerStatus) {
+                void dashboardClock.refresh()
+                void loadVisibleCount()
+            }
         }
 
         function setVersionDisplays(version) {
@@ -885,7 +914,7 @@
             read: () => invoke('get_timer_status'),
             apply: updateTimerDisplay,
             onError: showError,
-            visible: () => !document.hidden && document.getElementById('nav-home').classList.contains('active'),
+            visible: homeVisible,
             draw: seconds => {
                 const display = document.getElementById('timer-display')
                 const value = seconds == null ? formatTimePair(timerStatus.quietHours.end)
@@ -1207,7 +1236,8 @@
                 t, getConfig: () => currentConfig, showError,
                 readSnapshot: () => invoke('get_video_library_snapshot'),
                 async syncConfig() { currentConfig = await configApi.loadConfig(true) },
-                save: persistConfig, setCount: setVideoCountDisplay,
+                save: persistConfig, visible,
+                setCount(count) { countGeneration++; setVideoCountDisplay(count) },
                 setIssue(issue) { libraryIssue = issue; renderBreakStrategySummary() },
                 formatDuration: formatClockDuration,
                 mediaUrl: path => convertFileSrc(path, 'vkmedia'),
@@ -1222,7 +1252,11 @@
                 },
                 async selectSource(directory) {
                     const saved = await configApi.selectSource(directory)
-                    if (saved) currentConfig = saved
+                    if (saved) {
+                        currentConfig = saved
+                        countGeneration++
+                        setVideoCountDisplay(null)
+                    }
                     return saved
                 }
             })
@@ -1363,6 +1397,7 @@
                             })
                         }
                         void dashboardClock.refresh()
+                        void loadVisibleCount()
                         if (targetId === 'tab-media') void playlist.refresh()
                         else playlist.suspend()
                         renderIcons()
@@ -1573,6 +1608,10 @@
         async function loadRuntimeInfo() {
             const info = await invoke('get_runtime_info')
             runtimeInfo = info || runtimeInfo
+            if (typeof info?.dashboardVisible === 'boolean') {
+                nativeVisible = info.dashboardVisible
+                updateVisibility()
+            }
             updateUiState.currentVersion = runtimeInfo.version || updateUiState.currentVersion
             setVersionDisplays(runtimeInfo.version)
 
@@ -1734,6 +1773,10 @@
         async function bootstrap() {
             bindWindowControls()
             await listen('runtime-warning', event => showError(event.payload))
+            await listen('dashboard-visibility', event => {
+                nativeVisible = event.payload
+                updateVisibility()
+            })
             await listen('break-opening', ({ payload }) => {
                 document.getElementById('launch-status').textContent = payload.total ? t('home.opening', payload) : ''
             })
@@ -1751,11 +1794,8 @@
             updateTimerDisplay(await invoke('get_timer_status'))
             bindReminderControls()
             window.addEventListener('focus', dashboardClock.refresh)
-            document.addEventListener('visibilitychange', dashboardClock.refresh)
-            const videoCount = currentConfig.videoSource
-                ? await invoke('get_video_count', { sourcePath: currentConfig.videoSource })
-                : 0
-            setVideoCountDisplay(videoCount)
+            document.addEventListener('visibilitychange', updateVisibility)
+            void loadVisibleCount()
             if (currentConfig.autoCheckUpdatesEnabled) {
                 void checkForUpdates({ auto: true })
             }

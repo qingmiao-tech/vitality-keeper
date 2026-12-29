@@ -14,6 +14,14 @@
     const serial = Number(label.split('_').at(-1))
     await checkpoint('listening',serial)
     const video = document.querySelector('video')
+    // The control test checks audio ownership without making any sound.
+    video.volume = 0
+    window.vitalityQAProbe = sequence => core.invoke('audit_sample', {sample:{
+      sequence, paused:video.paused, muted:video.muted, silent:video.volume === 0,
+      fullscreen:document.querySelector('.media-vessel').classList.contains('fullscreen'),
+      position:video.currentTime, at:performance.timeOrigin + performance.now(),
+      ready:video.readyState >= 2 && !video.seeking
+    }})
     video.addEventListener('loadedmetadata', () => checkpoint('metadata',serial), { once:true })
     video.addEventListener('playing', () => checkpoint('playing',serial), { once:true })
     if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => checkpoint('frame',serial))
@@ -39,7 +47,7 @@
     }
     return
   }
-  const scene = (action='status') => core.invoke('audit_scene',{action})
+  const scene = (action='status', sequence) => core.invoke('audit_scene',{action,sequence})
   const expect = (value) => { if (!value) throw Error('test assertion') }
   const status = async check => until(async () => check(await scene()))
   const close = async (action='close') => {
@@ -105,8 +113,68 @@
       await checkpoint('abort-clean')
     }
     const first = await start(chosen)
+    if (mode === 'cursor-delay') {
+      expect(snapshot.playableVideos.length > 1)
+      const selected = snapshot.playableVideos.indexOf(chosen)
+      const next = index => snapshot.playableVideos[(selected+index)%snapshot.playableVideos.length]
+      await close()
+      await start(next(1))
+      await close()
+      expect((await core.invoke('get_video_library_snapshot')).nextVideoPath === next(2))
+      await checkpoint('advanced-in-order')
+      await checkpoint('done')
+      return
+    }
     phase = 7
     await status(s => s.media.currentTime > 0.1)
+    if (mode === 'controls') {
+      const samples = new Map()
+      let seq = 0
+      const unlisten = await window.__TAURI__.event.listen('audit-sample',({payload}) => {
+        if (payload.sample.sequence === seq) samples.set(payload.label,payload.sample)
+      })
+      const sample = async () => {
+        samples.clear()
+        const signal = ++seq
+        await scene('sample',signal)
+        const limit = performance.now()+3000
+        while (samples.size < first.expectedScreens && performance.now()<limit) await wait(5)
+        expect(samples.size === first.expectedScreens)
+        const data = [...samples.values()]
+        expect(data.every(v => v.silent))
+        return data
+      }
+      let elapsed = 0
+      for (let i=0;i<100;i++) {
+        await wait(200)
+        const data = await sample()
+        expect(data.every(v => v.ready && !v.paused && v.muted))
+        const offsets = data.map(v => v.at-v.position*1000)
+        await checkpoint('drift-ms',Math.round(Math.max(...offsets)-Math.min(...offsets)))
+      }
+      for (let i=0;i<20;i++) {
+        for (const [command,property,value] of [['pause','paused',true],['resume','paused',false],['mute','muted',false],
+          ['mute','muted',true],['fullscreen','fullscreen',false],['fullscreen','fullscreen',true]]) {
+          const started=performance.now()
+          await scene(command)
+          while (true) {
+            const data=await sample()
+            elapsed=performance.now()-started
+            const unmuted=data.filter(v=>!v.muted).length
+            expect(unmuted<=1)
+            const applied=property==='muted' ? unmuted===Number(!value) : data.every(v=>v[property]===value)
+            if (applied) break
+            expect(elapsed<3000)
+          }
+          await checkpoint('control-ms',Math.round(elapsed))
+          await wait(40)
+        }
+      }
+      unlisten()
+      await close()
+      await checkpoint('done')
+      return
+    }
     await scene('pause')
     await status(s => s.media.paused)
     const anchor = (await scene()).media.anchorRevision

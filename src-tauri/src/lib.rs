@@ -335,14 +335,14 @@ fn classify_app_config_changes(
     }
 }
 
+fn dashboard_visible(app: &tauri::AppHandle) -> bool {
+    app.get_webview_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+}
+
 fn emit_dashboard_timer_tick(app: &tauri::AppHandle, status: TimerStatus) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    let visible = window.is_visible().unwrap_or(false);
-    let minimized = window.is_minimized().unwrap_or(false);
-    if visible && !minimized {
-        let _ = window.emit("timer-tick", status);
+    if dashboard_visible(app) {
+        let _ = app.emit_to("main", "timer-tick", status);
     }
 }
 
@@ -361,6 +361,7 @@ fn show_dashboard(app: &tauri::AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        let _ = window.emit_to("main", "dashboard-visibility", true);
     }
     if let Some(state) = app.try_state::<RuntimeState>() {
         state.wake.notify_one();
@@ -500,7 +501,12 @@ async fn apply_break_media_intent_command(
         let before = s.media.ready_screens;
         let now = Clock::now().mono_ms;
         let result = s.apply(window.label(), request, now);
-        (result, s.snapshot(now), before != s.media.ready_screens)
+        let snapshot = s.snapshot(now);
+        if result.advance.is_some() {
+            flow.begin_advance(id);
+        }
+        let changed = before != snapshot.ready_screens;
+        (result, snapshot, changed)
     };
     if outcome.changed {
         break_windows::publish(&app, &snapshot);
@@ -515,25 +521,31 @@ async fn apply_break_media_intent_command(
         }
     }
     if let Some((expected, path)) = outcome.advance {
-        let handle = app.clone();
-        match blocking(move || commit_change(&handle, ConfigChange::Advance { expected, path }))
-            .await
-        {
-            Ok(next) => {
-                let replay = {
-                    let mut flow = runtime.flow.lock().unwrap();
-                    flow.advanced(id, expected, next.queue_revision);
-                    flow.has_retry()
-                };
-                if replay {
-                    refresh_preview(&app);
+        // The other displays may acknowledge readiness immediately. Only future
+        // cursor readers wait for this write, even if the originating view closes.
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(feature = "diagnostics")]
+            if std::env::var("VK_TEST_MODE").as_deref() == Ok("cursor-delay") {
+                diagnostics::trace("write-held", id);
+                std::thread::sleep(Duration::from_millis(1200));
+            }
+            let saved = commit_change(&app, ConfigChange::Advance { expected, path });
+            let runtime = app.state::<RuntimeState>();
+            let replay = {
+                let mut flow = runtime.flow.lock().unwrap();
+                flow.finish_advance(id, expected, saved.as_ref().ok().map(|v| v.queue_revision));
+                flow.has_retry()
+            };
+            runtime.ready.notify_waiters();
+            if replay {
+                refresh_preview(&app);
+            }
+            if let Err(error) = saved {
+                if error != "media.staleQueue" {
+                    break_windows::warning(&app, &error, false);
                 }
             }
-            Err(error) if error != "media.staleQueue" => {
-                break_windows::warning(&app, &error, false)
-            }
-            _ => {}
-        }
+        });
     }
     Ok(snapshot)
 }
@@ -592,6 +604,7 @@ async fn reset_break_cycle(
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeInfo {
+    dashboard_visible: bool,
     version: String,
     dnd_supported: bool,
     idle_supported: bool,
@@ -894,12 +907,28 @@ async fn update_app_config(
     .await
 }
 
+async fn await_cursor(runtime: &RuntimeState) {
+    loop {
+        let ready = runtime.ready.notified();
+        if !runtime.flow.lock().unwrap().advancing() {
+            return;
+        }
+        ready.await;
+    }
+}
+
 #[tauri::command]
 async fn get_video_library_snapshot(
     window: tauri::WebviewWindow,
     app: tauri::AppHandle,
 ) -> Result<VideoLibrarySnapshot, String> {
     main_only(&window)?;
+    tokio::time::timeout(
+        Duration::from_secs(8),
+        await_cursor(&app.state::<RuntimeState>()),
+    )
+    .await
+    .map_err(|_| "settings.writeFailed")?;
     let config = app.state::<AppConfigState>().snapshot();
     let mut snapshot = blocking(move || Ok(VideoLibrarySnapshot::scan(&config))).await?;
     app.state::<RuntimeState>()
@@ -1013,6 +1042,7 @@ fn get_runtime_info(app: tauri::AppHandle) -> RuntimeInfo {
         .unwrap()
         .clone();
     RuntimeInfo {
+        dashboard_visible: dashboard_visible(&app),
         version: app.package_info().version.to_string(),
         dnd_supported: cfg!(windows),
         idle_supported: cfg!(windows),
@@ -1027,7 +1057,7 @@ fn apply_window_control(
     action: &str,
 ) -> Result<Option<bool>, String> {
     main_only(window)?;
-    match action {
+    let result = match action {
         "hide" => window.hide().map(|_| None),
         "minimize" => window.minimize().map(|_| None),
         "toggle-fullscreen" => window
@@ -1035,7 +1065,11 @@ fn apply_window_control(
             .and_then(|current| window.set_fullscreen(!current).map(|_| Some(!current))),
         _ => return Err("settings.invalid".into()),
     }
-    .map_err(|_| "system.taskFailed".into())
+    .map_err(|_| "system.taskFailed")?;
+    if matches!(action, "hide" | "minimize") {
+        let _ = window.emit_to("main", "dashboard-visibility", false);
+    }
+    Ok(result)
 }
 
 // Compatibility names all use the caller's own trusted main window.
@@ -1155,10 +1189,8 @@ pub fn run() {
             apply_windows_app_identity();
             if let Some(window) = app.get_webview_window("main") {
                 apply_app_icon_to_window(app, &window);
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
             }
+            show_dashboard(app);
         }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -1209,6 +1241,7 @@ pub fn run() {
                 break_windows::on_destroyed(window.app_handle(), window.label());
             }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(true)) {
+                let _ = window.emit_to("main", "dashboard-visibility", true);
                 if let Some(state) = window.app_handle().try_state::<RuntimeState>() {
                     state.wake.notify_one();
                 }
@@ -1300,6 +1333,8 @@ pub fn run() {
             diagnostics::audit_checkpoint,
             #[cfg(feature = "diagnostics")]
             diagnostics::audit_scene,
+            #[cfg(feature = "diagnostics")]
+            diagnostics::audit_sample,
             get_timer_status,
             set_away,
             set_quiet_hours,

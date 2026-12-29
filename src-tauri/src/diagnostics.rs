@@ -67,6 +67,7 @@ pub(super) async fn audit_scene(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     action: String,
+    sequence: Option<u64>,
 ) -> Result<serde_json::Value, String> {
     main_only(&window)?;
     let (media, labels) = {
@@ -82,6 +83,19 @@ pub(super) async fn audit_scene(
     };
     let label = match action.as_str() {
         "status" => None,
+        "sample" => {
+            let sequence = sequence.ok_or("missing sequence")?;
+            for name in &labels {
+                let view = app.get_webview_window(name).ok_or("missing test view")?;
+                view.eval(format!("window.vitalityQAProbe?.({sequence})"))
+                    .map_err(|_| "cannot sample")?;
+            }
+            None
+        }
+        "mute" => labels
+            .iter()
+            .find(|label| media.as_ref().and_then(|m| m.leader.as_ref()) != Some(*label))
+            .or(labels.first()),
         "pause" | "resume" | "close" | "finish" | "postpone" => labels.last(),
         "fullscreen" | "detach" => media.as_ref().and_then(|m| m.leader.as_ref()),
         _ => return Err("unknown action".into()),
@@ -95,6 +109,7 @@ pub(super) async fn audit_scene(
             }
             "pause" | "resume" => Some("btn-toggle-play"),
             "fullscreen" => Some("btn-toggle-fullscreen"),
+            "mute" => Some("btn-toggle-mute"),
             "close" => Some("skip-btn"),
             "postpone" => Some("btn-postpone"),
             "finish" => Some("finish-btn"),
@@ -112,4 +127,19 @@ pub(super) async fn audit_scene(
         .count();
     let mode = std::env::var("VK_TEST_MODE").unwrap_or_default();
     Ok(serde_json::json!({"media":media,"windows":windows,"mode":mode}))
+}
+
+#[tauri::command]
+pub(super) fn audit_sample(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    sample: serde_json::Value,
+) {
+    if window.label().starts_with("break_window_") {
+        let _ = app.emit_to(
+            "main",
+            "audit-sample",
+            serde_json::json!({"label":window.label(),"sample":sample}),
+        );
+    }
 }

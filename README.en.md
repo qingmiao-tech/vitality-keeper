@@ -1,29 +1,30 @@
 # Vitality Keeper
 
-Vitality Keeper is a lightweight desktop break reminder built with Rust and Tauri. It stays quietly in the system tray, opens a focused break window when it is time to recover, and plays your local stretching, fitness, or wellness videos so the break is easier to complete.
+**Start stretching when the reminder arrives.** Vitality Keeper opens the local video you chose on each display, so you do not have to find it on your phone first. Confirm when you are ready to return to work. No account or video upload is required.
 
-[中文说明](./README.md)
+[Download](https://github.com/qingmiao-tech/vitality-keeper/releases/latest) · [中文说明](./README.md) · [Architecture and behavior](./docs/architecture.en.md)
 
 ## Why It Exists
 
 Many break reminders are easy to dismiss. Vitality Keeper is designed to be calm but firm: it runs in the background, starts a full break flow at the right time, and helps you step away from long sitting sessions with local video guidance.
 
+## First Run
+
+1. Choose an MP4, a WebM or a folder in the video settings. Only direct children are scanned. Codec support depends on the system webview.
+2. Choose a focus interval and a video-based or fixed break. Click **Start break now** to check your displays. Use **Fit** on a portrait display to avoid cropping.
+3. Preview what comes next, disable clips or choose a different next video. Drag to reorder, or press `Alt+Up/Down` on a drag handle. The sequence wraps at the end.
+
 ## Features
 
-- Local video guidance: choose a single video or a folder of videos.
-- Multi-display sync: break windows on different monitors share playback, mute, pause, and fullscreen state.
-- Flexible finish strategy: end when the video ends, or loop until the configured break duration is reached.
-- Fullscreen fit modes: fill the screen or preserve the full video frame with letterboxing.
-- System tray controls: open the dashboard, start a break, skip the current break, or postpone it.
-- Postpone limit: each break flow can be postponed at most three times.
-- Away mode: pause automatic breaks for 1 to 24 hours from Home or choose a preset in the tray. End it early at any time. The deadline survives an app restart.
-- Daily quiet hours: set a local time range in Schedule, such as 18:30 to 08:30 the next day. A fresh focus interval starts when both pauses end. Missed breaks do not pop up later, and manual breaks are always available.
-- Launch at startup: keep the app running automatically after system boot.
-- Bilingual UI: Simplified Chinese by default, with English available.
+- **Finish on your terms.** In video mode, pausing does not cut the exercise short. Fixed breaks loop the video and keep counting down even when playback is paused. All screens stop and wait for confirmation at the end.
+- **One break across displays.** Share mute, pause, fullscreen and completion, with one audio owner. Missing, disabled or unplayable media can fall back to a timed break without enabling disabled clips.
+- **Away and quiet hours.** Pause reminders for 1 to 24 hours, including across a restart. Schedule quiet hours across midnight. A fresh interval starts after both conditions clear. No catch-up reminders. Manual breaks are still available.
+- **Contextual tray actions.** Extend focus or postpone the current break by 3, 5 or 10 minutes, at most three times in a cycle. Strict mode blocks ordinary skip and postpone actions. Reset and quit remain available.
+- **Personal settings.** Launch at startup, a configurable reset shortcut, light and dark themes, two writing styles, 简体中文 (default), English and العربية. Idle and presentation detection are currently Windows-only.
 
 ## Screenshots
 
-> These screenshots are synchronized with the `v0.1.8` release.
+These are illustrative. This README describes the working source tree. See [release notes](https://github.com/qingmiao-tech/vitality-keeper/releases) for what is available in each published version.
 
 ![Dashboard overview](./docs/images/dashboard-overview.png)
 
@@ -33,25 +34,20 @@ Many break reminders are easy to dismiss. Vitality Keeper is designed to be calm
 
 ## Download
 
-The current public release focuses on Windows:
+Open the [latest GitHub Release](https://github.com/qingmiao-tech/vitality-keeper/releases/latest). Choose `x64-setup.exe` or `x64_en-US.msi` for Windows x64. Use `aarch64.dmg` for Apple Silicon or `x64.dmg` for an Intel Mac. You do not need `.sig`, `.app.tar.gz` or `latest.json` for a first install.
 
-- `vitality-keeper_0.1.8_x64-setup.exe`
-- `vitality-keeper_0.1.8_x64_en-US.msi`
-
-Download the latest release from [GitHub Releases](https://github.com/qingmiao-tech/vitality-keeper/releases).
-
-macOS and Linux are currently source-build targets. Prebuilt packages for those platforms are planned after packaging validation.
+Check the release notes for Apple signing and notarization status. Linux packages are not distributed yet. Source validation is welcome.
 
 ## Run From Source
 
 Prerequisites:
 
-- Node.js 18+
+- Node.js 22 (as used in CI)
 - Rust stable
 - On Windows, Visual Studio Build Tools with the MSVC toolchain
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
@@ -61,29 +57,15 @@ On Windows, you can also run:
 dev.bat
 ```
 
-## Build
+## Test and Build
 
 ```bash
+npm test
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 npm run build
 ```
 
-If you also need signed updater assets and `latest.json` for GitHub-based auto-updates, run:
-
-```bash
-npm run build:release
-```
-
-Windows bundles are generated under:
-
-```text
-src-tauri/target/release/bundle/
-```
-
-For Linux, see:
-
-```bash
-./build-linux.sh
-```
+Configure Tauri signing for release bundles. On Windows, `npm run build:release` outputs installers and a Windows-only update preview, not a public release. CI checks all three targets before producing `latest.json`. See the [publishing guide](./docs/updater-release.en.md) and [validation results](./docs/reliability-validation.zh-CN.md) (Chinese).
 
 ## Project Layout
 

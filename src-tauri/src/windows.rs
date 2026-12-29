@@ -152,6 +152,58 @@ fn build(app: &tauri::AppHandle, id: u64, label: &str) -> Result<tauri::WebviewW
         .map_err(|_| "home.failedDisplay".into())
 }
 
+#[cfg(windows)]
+fn verify_client_bounds(
+    window: &tauri::WebviewWindow,
+    monitor: &Display,
+) -> Result<(), &'static str> {
+    let position = window.inner_position().map_err(|_| "home.failedDisplay")?;
+    let size = window.inner_size().map_err(|_| "home.failedDisplay")?;
+    let mut adjusted = false;
+    // set_position uses the outer origin. Mixed-DPI windows can acquire a
+    // nonzero frame inset when they move from their initial output.
+    if position.x != monitor.x || position.y != monitor.y {
+        let outer = window.outer_position().map_err(|_| "home.failedDisplay")?;
+        let x = outer.x.saturating_add(monitor.x.saturating_sub(position.x));
+        let y = outer.y.saturating_add(monitor.y.saturating_sub(position.y));
+        window
+            .set_position(PhysicalPosition::new(x, y))
+            .map_err(|_| "home.failedDisplay")?;
+        adjusted = true;
+    }
+    if size.width != monitor.width || size.height != monitor.height {
+        window
+            .set_size(PhysicalSize::new(monitor.width, monitor.height))
+            .map_err(|_| "home.failedDisplay")?;
+        adjusted = true;
+    }
+    let (position, size) = if adjusted {
+        (
+            window.inner_position().map_err(|_| "home.failedDisplay")?,
+            window.inner_size().map_err(|_| "home.failedDisplay")?,
+        )
+    } else {
+        (position, size)
+    };
+    let displacement = position
+        .x
+        .abs_diff(monitor.x)
+        .max(position.y.abs_diff(monitor.y));
+    let size_error = size
+        .width
+        .abs_diff(monitor.width)
+        .max(size.height.abs_diff(monitor.height));
+    #[cfg(feature = "diagnostics")]
+    {
+        diagnostics::trace("position-error", displacement.into());
+        diagnostics::trace("size-error", size_error.into());
+    }
+    if displacement != 0 || size_error != 0 {
+        warning(window.app_handle(), "home.boundsMismatch", false);
+    }
+    Ok(())
+}
+
 fn create(
     app: &tauri::AppHandle,
     id: u64,
@@ -188,6 +240,8 @@ fn create(
             .map_err(|_| "home.failedDisplay")?;
         #[cfg(feature = "diagnostics")]
         diagnostics::trace("sized", id);
+        #[cfg(windows)]
+        verify_client_bounds(&window, monitor)?;
         if !authorized(app, id, label) {
             return Err("break.expired");
         }
@@ -197,6 +251,10 @@ fn create(
         }
         if !cfg!(feature = "diagnostics") {
             window.show().map_err(|_| "home.failedDisplay")?;
+            #[cfg(windows)]
+            if !window.is_visible().unwrap_or(false) {
+                return Err("home.failedDisplay");
+            }
             if focus {
                 let _ = window.set_focus();
             }
@@ -443,9 +501,17 @@ pub(super) async fn start(app: tauri::AppHandle, reserved: Option<u64>) -> Resul
         }
         attempt(&handle, id, retry)
     });
-    let built = tokio::time::timeout(Duration::from_secs(12), job)
-        .await
-        .unwrap_or_else(|_| Err("home.launchFailed".into()));
+    let built = tokio::time::timeout(Duration::from_secs(12), async {
+        if !retry {
+            await_cursor(&runtime).await;
+            if !runtime.flow.lock().unwrap().owns(id) {
+                return Err("break.expired".into());
+            }
+        }
+        job.await
+    })
+    .await
+    .unwrap_or_else(|_| Err("home.launchFailed".into()));
     if let Err(e) = built {
         let healthy = runtime
             .flow

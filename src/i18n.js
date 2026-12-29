@@ -8,6 +8,7 @@
   const MESSAGES = {
     'zh-CN': {
       'app.name': '元气守恒·筑基令',
+      'home.boundsMismatch': '有一块屏幕未能完全覆盖。休息仍可继续，请检查该显示器的缩放和布局。',
       'window.exitFullscreen': '退出全屏',
       'system.trayFailed': '托盘菜单未能更新，正在重试。仍可使用控制中心。',
       'home.showBreak': '显示休息窗口',
@@ -241,6 +242,7 @@
     },
     'en-US': {
       'app.name': 'Vitality Keeper',
+      'home.boundsMismatch': 'A break window does not fully cover its screen. You can continue the break and check display scaling and layout later.',
       'window.exitFullscreen': 'Exit fullscreen',
       'system.trayFailed': 'The tray menu could not be refreshed. Retrying. You can still use the dashboard.',
       'home.showBreak': 'Show break screens',
@@ -475,6 +477,7 @@
     },
     'ar': {
       'app.name': 'حارس الحيوية',
+      'home.boundsMismatch': 'لا تغطي نافذة الاستراحة إحدى الشاشات بالكامل. يمكنك متابعة الاستراحة والتحقق من مقياس العرض وتخطيط الشاشات لاحقًا.',
       'window.exitFullscreen': 'إنهاء وضع ملء الشاشة',
       'system.trayFailed': 'تعذّر تحديث قائمة التطبيق. سنحاول مجددًا، ويمكنك استخدام لوحة التحكم.',
       'home.showBreak': 'عرض شاشات الاستراحة',

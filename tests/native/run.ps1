@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Source,
-    [ValidateSet('smoke','missing','files','cycles','complete','fixed','launch-failure','reset-during-open')]
+    [ValidateSet('smoke','missing','files','cycles','complete','fixed','launch-failure','reset-during-open','cursor-delay','controls')]
     [string]$Mode='smoke',
     [string]$TargetDir=(Join-Path $env:TEMP 'vitality-native-validation'),
     [switch]$SkipBuild,
@@ -78,6 +78,8 @@ try {
 $lines=@(Get-Content -LiteralPath $out -Encoding utf8 | Where-Object {$_ -match '^VK_QA [0-9]+ [a-z-]+ [0-9]+$'})
 $lines | Where-Object {$_ -match ' (failed|cycle|done|handover|controls|ready|completed-ms|replay-preview) '} | Select-Object -Last 12
 if ($p.ExitCode -ne 0 -or !($lines -match ' done 0$') -or ($lines -match ' failed ')) {throw 'Native QA failed'}
+if ($lines -match ' (position|size)-error [1-9]') {throw 'A break window missed the display bounds'}
+if ($Mode -eq 'cursor-delay' -and !($lines -match ' advanced-in-order ')) {throw 'Write-order check missing'}
 if ($Mode -eq 'complete') {
     $expected=0
     foreach ($line in $lines) {
@@ -89,6 +91,14 @@ if ($Mode -eq 'complete') {
 if ($Mode -eq 'fixed') {
     $count=[int](($lines -match ' ready ')[0].Split(' ')[3])
     if (!$count -or @($lines -match ' stopped ').Count -ne $count) {throw 'Not all fixed timers stopped playback'}
+}
+if ($Mode -eq 'controls') {
+    foreach ($event in @('drift-ms','control-ms')) {
+        $values=@($lines | Where-Object {$_ -like "* $event *"} | ForEach-Object {[int]$_.Split(' ')[3]} | Sort-Object)
+        if ($values.Count -lt 100) {throw "Not enough $event samples"}
+        $index=[math]::Ceiling(0.95*$values.Count)-1
+        "$event N=$($values.Count) P95=$($values[$index]) max=$($values[-1])"
+    }
 }
 if ($Mode -eq 'cycles' -and @($lines -match ' cycle ').Count -ne 100) {throw 'Not all open-close cycles finished'}
 "Exit $($p.ExitCode), $($watch.ElapsedMilliseconds) ms, $(@($lines -match ' closed ').Count) verified closes, $(@(Get-Content -LiteralPath $err).Count) WebView diagnostics"

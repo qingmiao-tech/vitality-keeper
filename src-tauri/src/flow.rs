@@ -27,6 +27,7 @@ pub(super) struct Flow {
     pub current: Option<Session>,
     next_id: u64,
     failed_id: Option<u64>,
+    advancing: Option<u64>,
     pending: Option<(u64, bool)>,
     retry: Option<Selection>,
     postponed: u8,
@@ -40,6 +41,7 @@ impl Flow {
             pending: None,
             next_id: 1,
             failed_id: None,
+            advancing: None,
             retry: None,
             postponed: 0,
         }
@@ -175,14 +177,31 @@ impl Flow {
         true
     }
 
-    pub fn advanced(&mut self, id: u64, expected: u64, committed: u64) {
+    pub fn begin_advance(&mut self, id: u64) {
+        debug_assert!(self.advancing.is_none());
+        self.advancing = Some(id);
+    }
+
+    pub fn advancing(&self) -> bool {
+        self.advancing.is_some()
+    }
+
+    pub fn finish_advance(&mut self, id: u64, expected: u64, committed: Option<u64>) {
+        if self.advancing != Some(id) {
+            return;
+        }
+        self.advancing = None;
         let selection = match self.current.as_mut() {
             Some(session) if session.media.session_id == id => Some(&mut session.selection),
             None => self.retry.as_mut(),
             _ => None,
         };
         if let Some(selection) = selection.filter(|c| c.consumed && c.revision == expected) {
-            selection.revision = committed;
+            if let Some(revision) = committed {
+                selection.revision = revision;
+            } else {
+                selection.consumed = false;
+            }
         }
     }
 
@@ -303,7 +322,8 @@ mod tests {
         let id = flow.reserve(false, at(40)).unwrap();
         flow.open(id, &config(), choice(), at(45));
         flow.current.as_mut().unwrap().selection.consumed = true;
-        flow.advanced(id, 0, 1);
+        flow.begin_advance(id);
+        flow.finish_advance(id, 0, Some(1));
         flow.postpone(Some(id), 300, at(50)).unwrap();
         assert_eq!(flow.timer.status(at(50)).remaining, 300);
         let id2 = flow.reserve(true, at(300_050)).unwrap();
@@ -492,5 +512,37 @@ mod tests {
         assert_eq!(f.actions(at(701_030)).remaining, 2);
         assert!(f.has_retry());
         assert_eq!(f.tick(at(1_001_000), false, || false), Tick::StartBreak);
+    }
+
+    #[test]
+    fn opening_does_not_read_through_an_uncommitted_cursor_or_a_late_result() {
+        let mut flow = flow();
+        let id = flow.reserve(false, at(0)).unwrap();
+        assert!(flow.open(id, &config(), choice(), at(1)));
+        flow.current.as_mut().unwrap().selection.consumed = true;
+        flow.begin_advance(id);
+        assert!(flow.postpone(Some(id), 300, at(2)).is_ok());
+        let next = flow.reserve(false, at(3)).unwrap();
+        assert!(flow.advancing());
+        flow.finish_advance(next, 0, Some(2));
+        assert!(flow.advancing());
+        flow.finish_advance(id, 0, Some(1));
+        assert!(!flow.advancing());
+        let mut snapshot = super::super::VideoLibrarySnapshot {
+            queue_revision: 1,
+            next_video_path: "b.mp4".into(),
+            playable_videos: vec!["a.mp4".into(), "b.mp4".into()],
+            ..Default::default()
+        };
+        flow.preview(&mut snapshot);
+        assert_eq!(snapshot.next_video_path, "a.mp4");
+        assert!(flow.open(next, &config(), Selection::from_snapshot(snapshot), at(4)));
+        assert!(flow.current.as_ref().unwrap().selection.consumed);
+        flow.begin_advance(next);
+        flow.reset(at(5));
+        assert!(flow.advancing());
+        flow.finish_advance(next, 1, None);
+        assert!(!flow.advancing());
+        assert!(!flow.has_retry());
     }
 }
