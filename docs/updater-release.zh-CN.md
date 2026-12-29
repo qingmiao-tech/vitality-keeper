@@ -1,55 +1,23 @@
-# GitHub Releases 自动更新发布说明
+# 发布与自动更新
 
-## 当前方案
+客户端读取 [GitHub 最新稳定版清单](https://github.com/qingmiao-tech/vitality-keeper/releases/latest/download/latest.json)。检查有超时限制，失败不影响离线休息。下载前再次核对用户确认的版本和项目发布路径，使用 Tauri 内置验签后才调用安装。下载完成不等于验签通过。休息进行中不会启动安装。
 
-项目已接入 Tauri 官方 `updater` 插件，更新源默认指向：
+## 维护者流程
 
-`https://github.com/qingmiao-tech/vitality-keeper/releases/latest/download/latest.json`
+1. 同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`（包括 WiX 第四段版本）和控制中心的备用版本号。更新变更日志和 `docs/release-notes-vX.Y.Z.md`。执行 `node scripts/release-assets.mjs version vX.Y.Z`、`npm test` 和 Rust 及桌面回归。
+2. 仓库 Actions Secret 需要 `TAURI_SIGNING_PRIVATE_KEY` 和相应的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。信任锚在 Tauri 配置中；不要把私钥、口令、本机路径或含密钥的日志提交到仓库。Apple 开发者证书和公证凭据是独立的，见[构建工作流](./macos-release-workflow.md)。
+3. 只在批准发布后推送对应的 `vX.Y.Z` 标签。原路径 `.github/workflows/macos-release.yml` 现在是一条跨平台工作流。标签触发默认正式发布；手动运行默认只生成草稿，且必须选中同一标签的提交。不要同时手工发布 Windows 包。预发布不会切换稳定版。
+4. 三个构建作业各自检查版本和可执行文件架构，保存 Windows x64 的 NSIS、MSI 和 macOS arm64、x64 的 DMG 及应用更新包。都成功后，汇总作业用 `verify_update` 按客户端相同的公钥与 minisign 库验证两份 Windows 安装包和两份 Mac 更新归档，再一次性生成包含五个兼容键的 `latest.json` 和 `SHA256SUMS`。
+5. 先创建草稿并上传，再核对 GitHub 返回的文件数、名称、下载地址、上传状态、大小和 SHA-256。仅核对通过并允许公开时才发布。发布后仍需从上一个正式版分别验证检查、下载、升级、配置和快捷键保留。Apple 公证、Windows 代码签名与应用更新签名互不替代。
 
-这意味着后续版本发布时，需要把 Tauri 构建产出的 updater 产物一起上传到 GitHub Release。
+## 本地验证
 
-## 本地密钥
-
-- 公钥：已经写入 `src-tauri/tauri.conf.json`
-- 私钥：建议保存在当前构建机或 CI Secret 中，不要提交到仓库
-- 当前机器私钥默认路径：`%USERPROFILE%/.tauri/vitality-keeper.key`
-- 当前机器密码文件路径：`%USERPROFILE%/.tauri/vitality-keeper-key-password.txt`
-
-## 发布步骤
-
-1. 设置环境变量：
+`npm run build:release` 只做当前 Windows 安装包以及 `bundle/updater/latest.windows.json` 本地预览，禁止把它改名后上传为全平台清单。使用下载到空目录的三个构建产物进行独立复核：
 
 ```powershell
-$env:TAURI_SIGNING_PRIVATE_KEY=Get-Content "$env:USERPROFILE/.tauri/vitality-keeper.key" -Raw
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD=Get-Content "$env:USERPROFILE/.tauri/vitality-keeper-key-password.txt"
+cargo build --locked --manifest-path src-tauri/Cargo.toml --example verify_update
+node scripts/release-assets.mjs prepare staged src-tauri/target/debug/examples/verify_update.exe
+node scripts/release-assets.mjs verify-remote staged
 ```
 
-2. 执行构建：
-
-```powershell
-npm run build:release
-```
-
-3. 在 `src-tauri/target/release/bundle/` 中收集安装包和 updater 产物。
-
-其中 `latest.json` 会由 `scripts/generate-latest-json.mjs` 自动生成到：
-
-`src-tauri/target/release/bundle/updater/latest.json`
-
-至少需要上传：
-
-- Windows 安装包，例如 `*-setup.exe` 或 `*.msi`
-- 对应的签名文件 `*.sig`
-- `latest.json`
-
-4. 在 GitHub 上创建对应版本的 Release，并上传以上文件。
-
-## 为什么很多开源项目也这么做
-
-这是 Tauri、Electron、Flutter 桌面应用里都很常见的一类发布路径：
-
-- GitHub Releases 负责托管安装包和版本元数据
-- 应用内负责检查版本、下载更新和触发安装
-- CI 或本地发版脚本负责生成签名和 `latest.json`
-
-优点是实现成本低、对开源项目友好、发布记录清晰，也方便外部用户直接下载历史版本。
+`prepare` 要求 `staged` 仅含新构建的安装包、更新包及签名，拒绝覆盖已有清单。`verify-remote` 只读同版本草稿，在上传后运行。若上传中断，先查看草稿和 CI 保存的原始产物；下载原有清单和摘要并复核，避免重新生成不同时间戳的清单。缺失或不匹配的文件必须定位原因、经维护者确认后修复，不能自动覆盖既有公开版本。若稳定版已错误发布，先将上一个经验证的版本重新设为 Latest，再以更高版本修复。

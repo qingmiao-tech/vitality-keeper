@@ -10,6 +10,9 @@
     <script src="sortable.min.js"></script>
     <script src="i18n.js"></script>
     <script src="app-config.js"></script>
+    <script src="dashboard-clock.js"></script>
+    <script src="video-library.js"></script>
+    <script src="playlist.js"></script>
 </head>
 
 <body>
@@ -30,6 +33,11 @@
             data-i18n-aria-label="window.minimize" title="最小化"></button>
         <button type="button" class="traffic-light close" id="btn-wc-close" data-i18n-title="window.hide"
             data-i18n-aria-label="window.hide" title="隐藏"></button>
+    </div>
+
+    <div class="app-notice" id="app-notice" hidden>
+        <span role="alert" id="notice-text"></span>
+        <button type="button" id="dismiss-notice" data-i18n="common.dismiss">关闭提示</button>
     </div>
 
     <!-- Main App Canvas -->
@@ -107,6 +115,7 @@
                                 <span data-i18n="away.end">结束外出</span>
                             </button>
                         </div>
+                        <p id="launch-status" role="status"></p>
                         <p class="reminder-error" id="away-error" role="alert" hidden data-i18n="reminders.error"></p>
                     </div>
                     <div class="hero-logo-shell" aria-hidden="true">
@@ -172,7 +181,7 @@
                     <div class="setting-row">
                         <div class="setting-info">
                             <h3 data-i18n="home.naturalTitle">自然归元 (空闲重置)</h3>
-                            <p data-i18n="home.naturalDesc">检测到离开电脑或锁屏超过 10 分钟，自动重置当前周期。</p>
+                            <p id="idle-description" data-i18n="home.naturalDesc">检测到离开电脑或锁屏超过 10 分钟，自动重置当前周期。</p>
                         </div>
                         <label class="toggle-switch">
                             <input type="checkbox" id="setting-natural-breaks-enabled" data-i18n-aria-label="home.naturalTitle">
@@ -292,13 +301,17 @@
                     </div>
 
                     <div style="margin-top: 24px;">
-                        <h3 data-i18n="media.playlistTitle">视频列表与时长预览：</h3>
+                        <div class="playlist-header">
+                            <h3 id="playlist-title" data-i18n="media.playlistTitle">视频列表与时长预览：</h3>
+                            <button type="button" class="action-button" id="btn-refresh-library" data-i18n="media.refresh">刷新列表</button>
+                        </div>
                         <div class="next-video-card">
                             <span class="next-video-label" data-i18n="media.nextVideoTitle">下一次休息将播放</span>
-                            <strong class="next-video-value" id="next-video-preview" data-i18n="media.nextVideoEmpty">当前还没有可播放的视频</strong>
+                            <strong class="next-video-value" id="next-video-preview" dir="auto" aria-live="polite">当前还没有可播放的视频</strong>
                         </div>
-                        <ul id="video-playlist"
-                            style="color:var(--text-secondary); max-height:200px; overflow-y:auto; border:1px solid var(--border-light); border-radius:8px; padding:16px; list-style:none; margin-top:8px;">
+                        <p class="playlist-hint" id="playlist-hint" data-i18n="media.reorderHint"></p>
+                        <p class="playlist-message" id="playlist-message" role="status"></p>
+                        <ul id="video-playlist" aria-labelledby="playlist-title" aria-describedby="playlist-hint">
                             <li data-i18n="media.loading">正在加载...</li>
                         </ul>
                     </div>
@@ -411,7 +424,7 @@
                             </div>
                             <div class="language-picker" id="setting-language-picker">
                                 <button type="button" class="language-trigger" id="setting-language-trigger"
-                                    aria-haspopup="listbox" aria-expanded="false">
+                                    aria-haspopup="listbox" aria-controls="setting-language-menu" aria-expanded="false">
                                     <span class="language-current" id="setting-language-current">简体中文</span>
                                     <i data-lucide="chevron-down"></i>
                                 </button>
@@ -496,23 +509,22 @@
         const { invoke, convertFileSrc } = window.__TAURI__.core
         const configApi = window.vitalityConfig
         const i18nApi = window.vitalityI18n
-        const tauriWindowApi = window.__TAURI__.window
 
         let currentConfig = configApi.getCachedConfig()
         let timerStatus = null
-        let playlistSortable = null
+        let playlist = null
+        let libraryIssue = null
+        let videoCount = null
+        let countGeneration = 0
+        let nativeVisible = true
+        let wasVisible = !document.hidden
+        const visible = () => nativeVisible && !document.hidden
+        const homeVisible = () => visible() && document.getElementById('nav-home').classList.contains('active')
         const DEFAULT_RESET_CYCLE_SHORTCUT = configApi.defaults.resetCycleShortcut
         let shortcutCaptureActive = false
         let shortcutDraft = ''
         let shortcutStatusMessageKey = ''
         let shortcutStatusTone = ''
-        let videoQueuePreview = {
-            nextVideoPath: '',
-            playableVideos: []
-        }
-        let videoLibraryLoaded = false
-        let videoRefreshGeneration = 0
-        const videoDurationCache = new Map()
         const tabScrollPositions = new Map()
         let runtimeInfo = {
             version: '0.2.6',
@@ -572,6 +584,7 @@
             renderShortcutStatus()
             renderUpdatePanel()
             renderAwayOptions()
+            setVideoCountDisplay(videoCount)
             if (timerStatus) {
                 updateTimerDisplay(timerStatus, true)
                 renderQuietHours()
@@ -596,6 +609,10 @@
             picker.classList.toggle('open', isOpen)
             trigger.setAttribute('aria-expanded', String(isOpen))
             menu.hidden = !isOpen
+            if (isOpen) {
+                menu.querySelector('[aria-selected="true"]')?.focus({preventScroll:true})
+                menu.scrollIntoView({block:'nearest',inline:'nearest'})
+            }
         }
 
         function syncLanguagePicker() {
@@ -607,6 +624,9 @@
             document.querySelectorAll('[data-language-option]').forEach((option) => {
                 const optionLanguage = option.getAttribute('data-language-option')
                 const isSelected = optionLanguage === currentConfig.language
+                option.tabIndex = -1
+                option.lang = optionLanguage
+                option.dir = optionLanguage === 'ar' ? 'rtl' : 'ltr'
                 option.classList.toggle('is-selected', isSelected)
                 option.setAttribute('aria-selected', String(isSelected))
 
@@ -626,7 +646,32 @@
         }
 
         function setVideoCountDisplay(count) {
-            document.getElementById('video-count-display').textContent = t('media.count', { count })
+            videoCount = count
+            document.getElementById('video-count-display').textContent = count == null ? '...' : t('media.count', { count })
+        }
+
+        async function loadVisibleCount() {
+            if (!homeVisible() || videoCount != null) return
+            const token = ++countGeneration
+            const sourcePath = currentConfig.videoSource
+            try {
+                const count = sourcePath ? await invoke('get_video_count', { sourcePath }) : 0
+                if (token === countGeneration && currentConfig.videoSource === sourcePath) setVideoCountDisplay(count)
+            } catch (error) {
+                if (token === countGeneration && homeVisible()) showError(error)
+            }
+        }
+
+        function updateVisibility() {
+            const active = visible()
+            if (active === wasVisible) return
+            wasVisible = active
+            if (!active) playlist?.suspend()
+            else if (document.getElementById('nav-media').classList.contains('active')) void playlist?.refresh()
+            if (timerStatus) {
+                void dashboardClock.refresh()
+                void loadVisibleCount()
+            }
         }
 
         function setVersionDisplays(version) {
@@ -643,20 +688,13 @@
             }
         }
 
-        function renderPlaylistMessage(playlist, key) {
-            playlist.innerHTML = ''
-            const item = document.createElement('li')
-            item.textContent = t(key)
-            playlist.appendChild(item)
-        }
-
         function renderBreakStrategySummary() {
             const summary = document.getElementById('break-strategy-summary')
             if (!summary) {
                 return
             }
 
-            summary.textContent = currentConfig.breakStrategy === 'fixed'
+            summary.textContent = currentConfig.breakStrategy === 'fixed' || !currentConfig.videoSource || libraryIssue
                 ? t('media.strategyCurrentFixed', { minutes: currentConfig.breakMinutes })
                 : t('media.strategyCurrentVideo')
         }
@@ -810,13 +848,15 @@
                     }))
                 }
                 showProgress = true
-                const percent = Number.isFinite(Number(updateUiState.progressPercent))
+                const percent = Number.isFinite(updateUiState.progressPercent)
                     ? Math.max(0, Math.min(100, Number(updateUiState.progressPercent)))
                     : 0
                 progressFill.style.width = `${percent}%`
-                progressLabel = t('system.updateDownloadProgress', {
+                progressLabel = updateUiState.progressPercent == null ? t('system.updateStatusDownloading') : t('system.updateDownloadProgress', {
                     percent: percent.toFixed(0)
                 })
+            } else if (updateUiState.phase === 'verifying' || updateUiState.phase === 'installed') {
+                statusText.textContent = t(updateUiState.phase === 'verifying' ? 'updates.verifying' : 'updates.restart')
             } else if (updateUiState.phase === 'installing') {
                 statusText.textContent = t('system.updateStatusInstalling')
                 if (updateUiState.latestVersion) {
@@ -829,7 +869,7 @@
                 progressLabel = '100%'
             } else if (updateUiState.phase === 'error') {
                 statusText.textContent = t('system.updateStatusError')
-                noteText = updateUiState.errorMessage || ''
+                noteText = t(updateUiState.errorMessage || 'updates.failed')
             }
 
             metaParts.push(t('system.updateMetaSource'))
@@ -838,9 +878,10 @@
             installButton.hidden = !showInstallButton
             const isBusy = updateUiState.phase === 'checking'
                 || updateUiState.phase === 'downloading'
-                || updateUiState.phase === 'installing'
+                || updateUiState.phase === 'installing' || updateUiState.phase === 'verifying'
+                || updateUiState.phase === 'installed'
             checkButton.disabled = isBusy
-            installButton.disabled = isBusy
+            installButton.disabled = isBusy || !showInstallButton
 
             notes.hidden = !noteText
             notes.textContent = noteText
@@ -865,53 +906,50 @@
             }
         }
 
-        function getCurrentWindowLabel() {
-            const currentWindow = tauriWindowApi && typeof tauriWindowApi.getCurrentWindow === 'function'
-                ? tauriWindowApi.getCurrentWindow()
-                : null
-
-            if (currentWindow && typeof currentWindow.label === 'string' && currentWindow.label.length > 0) {
-                return currentWindow.label
-            }
-
-            const internalLabel = window.__TAURI_INTERNALS__
-                && window.__TAURI_INTERNALS__.metadata
-                && window.__TAURI_INTERNALS__.metadata.currentWindow
-                && typeof window.__TAURI_INTERNALS__.metadata.currentWindow.label === 'string'
-                ? window.__TAURI_INTERNALS__.metadata.currentWindow.label
-                : ''
-
-            return internalLabel || 'main'
-        }
-
         function formatTimePair(value) {
             return [Math.floor(value / 60), value % 60].map(part => String(part).padStart(2, '0')).join(':')
         }
 
+        const dashboardClock = window.vitalityClock.create({
+            read: () => invoke('get_timer_status'),
+            apply: updateTimerDisplay,
+            onError: showError,
+            visible: homeVisible,
+            draw: seconds => {
+                const display = document.getElementById('timer-display')
+                const value = seconds == null ? formatTimePair(timerStatus.quietHours.end)
+                    : timerStatus.awaySeconds > 0 ? formatClockDuration(seconds) : formatTimePair(seconds)
+                if (display.textContent !== value) display.textContent = value
+            }
+        })
+
         function updateTimerDisplay(status, force = false) {
             const previous = timerStatus
+            if (status.sampledMonoMs < previous?.sampledMonoMs) return
             timerStatus = status
-            const { remaining, awaySeconds, quietActive, quietHours } = status
+            dashboardClock.accept(status)
+            const { awaySeconds, quietActive, quietHours } = status
             const away = awaySeconds > 0
-            const paused = away || quietActive
+            const idle = status.idle && !away && !quietActive
+            const paused = away || quietActive || idle || status.protected
+            const modeKey = status.onBreak ? 'home.inBreak' : status.protected ? 'reminders.paused'
+                : away ? 'away.mode' : quietActive ? 'quiet.mode' : idle ? 'home.idle' : null
             const end = formatTimePair(quietHours.end)
-            const display = document.getElementById('timer-display')
-            display.textContent = away ? formatClockDuration(awaySeconds)
-                : quietActive ? end : formatTimePair(remaining)
             if (!force && previous && (previous.awaySeconds > 0) === away
-                && previous.quietActive === quietActive && previous.quietHours.end === quietHours.end) return
-            document.getElementById('hero-title').textContent = t(paused ? 'reminders.paused' : 'home.heroTitle')
+                && previous.quietActive === quietActive && previous.quietHours.end === quietHours.end
+                && previous.onBreak === status.onBreak && previous.idle === status.idle && previous.protected === status.protected) return
+            document.getElementById('hero-title').textContent = t(status.onBreak ? 'home.inBreak' : paused ? 'reminders.paused' : 'home.heroTitle')
             document.getElementById('timer-label').textContent = t(
-                away ? 'away.remaining' : quietActive ? 'quiet.until' : 'home.nextBreak'
+                away ? 'away.remaining' : quietActive ? 'quiet.until' : status.onBreak ? 'home.afterBreak'
+                    : paused ? 'home.heldDuration' : 'home.nextBreak'
             )
-            document.getElementById('focus-mode').textContent = t(
-                away ? 'away.mode' : quietActive ? 'quiet.mode' : 'home.focusMode'
-            )
-            document.getElementById('sidebar-status').textContent = t(
-                away ? 'away.mode' : quietActive ? 'quiet.mode' : 'cat.sleeping'
-            )
+            const startLabel = document.querySelector('#btn-start-break-now [data-i18n]')
+            startLabel.textContent = t(status.onBreak ? 'home.showBreak' : 'home.startBreakNow')
+            document.getElementById('focus-mode').textContent = t(modeKey || 'home.focusMode')
+            document.getElementById('sidebar-status').textContent = t(modeKey || 'cat.sleeping')
             document.getElementById('hero-subtitle').textContent = t(
-                away && quietActive ? 'reminders.overlap' : paused ? 'reminders.notice' : 'home.heroSubtitle',
+                status.protected ? 'home.protected' : idle ? 'home.idleReset'
+                    : away && quietActive ? 'reminders.overlap' : paused ? 'reminders.notice' : 'home.heroSubtitle',
                 { end }
             )
             if (away) setAwayMenuOpen(false)
@@ -1170,95 +1208,72 @@
             return [...modifiers, code].join('+')
         }
 
-        async function persistConfig(patch) {
-            currentConfig = await configApi.saveConfig(patch)
+        function showError(error) {
+            const key = String(error)
+            const text = t(key)
+            document.getElementById('notice-text').textContent = text === key ? t('system.taskFailed') : text
+            document.getElementById('app-notice').hidden = false
+        }
+
+        document.getElementById('dismiss-notice').addEventListener('click', () => {
+            document.getElementById('app-notice').hidden = true
+        })
+
+        async function persistConfig(patch, queueRevision) {
+            try {
+                currentConfig = await configApi.saveConfig(patch, queueRevision)
+            } catch (error) {
+                currentConfig = await configApi.loadConfig(true)
+                showError(error)
+                throw error
+            }
             renderBreakStrategySummary()
             return currentConfig
         }
 
-        function getVideoFilename(videoPath) {
-            return String(videoPath || '').split('\\').pop().split('/').pop()
-        }
-
-        async function loadVideoLibrarySnapshot() {
-            const snapshot = await invoke('get_video_library_snapshot')
-            videoQueuePreview = {
-                nextVideoPath: snapshot?.nextVideoPath || '',
-                playableVideos: snapshot?.playableVideos || []
-            }
-            return {
-                videos: snapshot?.videos || [],
-                ...videoQueuePreview
-            }
-        }
-
-        function renderNextVideoPreview() {
-            const previewElement = document.getElementById('next-video-preview')
-            if (!previewElement) {
-                return
-            }
-
-            const nextPath = videoQueuePreview?.nextVideoPath || ''
-            previewElement.textContent = nextPath
-                ? getVideoFilename(nextPath)
-                : t('media.nextVideoEmpty')
-        }
-
-        function readVideoDuration(videoPath) {
-            if (videoDurationCache.has(videoPath)) {
-                return videoDurationCache.get(videoPath)
-            }
-
-            const durationPromise = new Promise((resolve) => {
-                const video = document.createElement('video')
-                let settled = false
-                const finish = (duration) => {
-                    if (settled) return
-                    settled = true
-                    clearTimeout(timeoutId)
-                    video.onloadedmetadata = null
-                    video.onerror = null
-                    video.removeAttribute('src')
-                    video.load()
-                    resolve(duration)
-                }
-                const timeoutId = setTimeout(() => finish(null), 8000)
-
-                video.preload = 'metadata'
-                video.onloadedmetadata = () => {
-                    const duration = Number(video.duration)
-                    finish(Number.isFinite(duration) && duration > 0 ? duration : null)
-                }
-                video.onerror = () => finish(null)
-                video.src = convertFileSrc(videoPath)
-            })
-
-            videoDurationCache.set(videoPath, durationPromise)
-            return durationPromise
-        }
-
-        async function hydrateVideoDurations(entries, generation) {
-            let nextIndex = 0
-            const worker = async () => {
-                while (nextIndex < entries.length) {
-                    const entry = entries[nextIndex]
-                    nextIndex += 1
-                    const duration = await readVideoDuration(entry.videoPath)
-                    if (generation !== videoRefreshGeneration || !entry.textSpan.isConnected) {
-                        continue
+        async function bindLibrary() {
+            playlist = window.createPlaylist({
+                t, getConfig: () => currentConfig, showError,
+                readSnapshot: () => invoke('get_video_library_snapshot'),
+                async syncConfig() { currentConfig = await configApi.loadConfig(true) },
+                save: persistConfig, visible,
+                setCount(count) { countGeneration++; setVideoCountDisplay(count) },
+                setIssue(issue) { libraryIssue = issue; renderBreakStrategySummary() },
+                formatDuration: formatClockDuration,
+                mediaUrl: path => convertFileSrc(path, 'vkmedia'),
+                async choose(path, revision) {
+                    try {
+                        currentConfig = await configApi.chooseNext(path, revision)
+                        return currentConfig
+                    } catch (error) {
+                        currentConfig = await configApi.loadConfig(true)
+                        throw error
                     }
-
-                    entry.textSpan.textContent = duration
-                        ? t('media.videoDuration', {
-                            filename: entry.filename,
-                            duration: formatClockDuration(duration)
-                        })
-                        : t('media.videoDurationReadError', { filename: entry.filename })
+                },
+                async selectSource(directory) {
+                    const saved = await configApi.selectSource(directory)
+                    if (saved) {
+                        currentConfig = saved
+                        countGeneration++
+                        setVideoCountDisplay(null)
+                    }
+                    return saved
                 }
-            }
-
-            const workerCount = Math.min(3, entries.length)
-            await Promise.all(Array.from({ length: workerCount }, () => worker()))
+            })
+            await listen('queue-preview-invalidated', () => void playlist.refresh())
+            await listen('queue-changed', async ({ payload }) => {
+                if (payload.queueRevision < currentConfig.queueRevision) return
+                try {
+                    if (payload.queueRevision > currentConfig.queueRevision) {
+                        if (payload.libraryChanged || payload.queueRevision > currentConfig.queueRevision + 1) {
+                            currentConfig = await configApi.loadConfig(true)
+                        } else {
+                            currentConfig = configApi.acceptConfig({ ...currentConfig, ...payload })
+                        }
+                    }
+                    playlist.changed(payload)
+                } catch (error) { showError(error) }
+            })
         }
 
         function clearShortcutFeedback() {
@@ -1289,17 +1304,10 @@
                 await loadRuntimeInfo()
                 setShortcutFeedback('system.shortcutUpdateSuccess', 'success')
             } catch (error) {
-                console.error('更新快捷键失败。', error)
                 shortcutDraft = ''
                 await loadRuntimeInfo()
                 const message = String(error || '')
-                if (message.includes('至少') || message.includes('modifier')) {
-                    setShortcutFeedback('system.shortcutInvalid', 'error')
-                } else if (message.includes('占用') || message.includes('FailedToRegister')) {
-                    setShortcutFeedback('system.shortcutConflict', 'error')
-                } else {
-                    setShortcutFeedback('system.shortcutUpdateFailed', 'error')
-                }
+                setShortcutFeedback(message.startsWith('system.shortcut') ? message : 'system.shortcutUpdateFailed', 'error')
             }
         }
 
@@ -1313,104 +1321,23 @@
         }
 
         function bindWindowControls() {
-            async function runWindowAction(actionName) {
-                const currentWindow = tauriWindowApi && typeof tauriWindowApi.getCurrentWindow === 'function'
-                    ? tauriWindowApi.getCurrentWindow()
-                    : null
-                const currentWindowLabel = getCurrentWindowLabel()
-
-                if (actionName === 'hide') {
-                    if (currentWindow && typeof currentWindow.hide === 'function') {
-                        try {
-                            await currentWindow.hide()
-                            return
-                        } catch (error) {
-                            console.warn('当前窗口 API hide 调用失败，回退到 Rust 命令。', error)
-                        }
+            for (const [id, action] of [
+                ['btn-wc-close', 'hide'], ['btn-wc-minimize', 'minimize'],
+                ['btn-wc-maximize', 'toggle-fullscreen']
+            ]) {
+                const button = document.getElementById(id)
+                bindReliableAction(button, async () => {
+                    const fullscreen = await invoke('control_window', { action, label: 'main' })
+                    if (action === 'toggle-fullscreen' && typeof fullscreen === 'boolean') {
+                        const key = fullscreen ? 'window.exitFullscreen' : 'window.enterFullscreen'
+                        button.dataset.i18nTitle = key
+                        button.dataset.i18nAriaLabel = key
+                        button.title = t(key)
+                        button.setAttribute('aria-label', button.title)
+                        button.setAttribute('aria-pressed', String(fullscreen))
                     }
-                    await invoke('control_window', {
-                        action: 'hide',
-                        label: currentWindowLabel
-                    })
-                    return
-                }
-
-                if (actionName === 'minimize') {
-                    if (currentWindow && typeof currentWindow.minimize === 'function') {
-                        try {
-                            await currentWindow.minimize()
-                            return
-                        } catch (error) {
-                            console.warn('当前窗口 API minimize 调用失败，回退到 Rust 命令。', error)
-                        }
-                    }
-                    await invoke('control_window', {
-                        action: 'minimize',
-                        label: currentWindowLabel
-                    })
-                    return
-                }
-
-                if (
-                    currentWindow &&
-                    typeof currentWindow.isFullscreen === 'function' &&
-                    typeof currentWindow.setFullscreen === 'function'
-                ) {
-                    try {
-                        const nextFullscreen = !(await currentWindow.isFullscreen())
-                        await currentWindow.setFullscreen(nextFullscreen)
-                        return
-                    } catch (error) {
-                        console.warn('当前窗口 API fullscreen 调用失败，回退到 Rust 命令。', error)
-                    }
-                }
-
-                await invoke('control_window', {
-                    action: 'toggle-fullscreen',
-                    label: currentWindowLabel
                 })
             }
-
-            const bindings = [
-                ['btn-wc-close', 'hide'],
-                ['btn-wc-minimize', 'minimize'],
-                ['btn-wc-maximize', 'toggle-fullscreen']
-            ]
-
-            bindings.forEach(([id, actionName]) => {
-                const element = document.getElementById(id)
-                if (!element) return
-                let lastTriggeredAt = 0
-
-                const runAction = async (event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-
-                    const now = Date.now()
-                    if (now - lastTriggeredAt < 180) {
-                        return
-                    }
-                    lastTriggeredAt = now
-
-                    try {
-                        await runWindowAction(actionName)
-                    } catch (error) {
-                        console.error(`窗口操作失败: ${id}`, error)
-                    }
-                }
-
-                element.addEventListener('pointerdown', (event) => {
-                    event.stopPropagation()
-                })
-                element.addEventListener('pointerup', runAction)
-                element.addEventListener('mouseup', runAction)
-                element.addEventListener('click', runAction)
-                element.addEventListener('keydown', (event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                        runAction(event)
-                    }
-                })
-            })
         }
 
         function orderSystemSections() {
@@ -1469,9 +1396,10 @@
                                 contentArea.scrollTop = tabScrollPositions.get(targetId) || 0
                             })
                         }
-                        if (targetId === 'tab-media' && !videoLibraryLoaded) {
-                            void refreshVideoList()
-                        }
+                        void dashboardClock.refresh()
+                        void loadVisibleCount()
+                        if (targetId === 'tab-media') void playlist.refresh()
+                        else playlist.suspend()
                         renderIcons()
                     }
                 })
@@ -1496,8 +1424,9 @@
             document.querySelectorAll('.theme-btn').forEach((btn) => {
                 btn.addEventListener('click', async () => {
                     const themeName = btn.getAttribute('data-theme-val') || 'dao'
-                    applyTheme(themeName)
-                    await persistConfig({ theme: themeName })
+                    try { await persistConfig({ theme: themeName }) }
+                    catch { return }
+                    applyTheme(currentConfig.theme)
                 })
             })
         }
@@ -1518,67 +1447,44 @@
             const shortcutRecordButton = document.getElementById('btn-shortcut-record')
             const shortcutResetDefaultButton = document.getElementById('btn-shortcut-reset-default')
 
-            workInput.value = currentConfig.workMinutes
-            breakInput.value = currentConfig.breakMinutes
-            strictToggle.checked = currentConfig.strictMode
-            fullscreenToggle.checked = currentConfig.fullscreen
-            autostartToggle.checked = currentConfig.autostartEnabled
-            dndToggle.checked = currentConfig.dndEnabled
-            naturalBreaksToggle.checked = currentConfig.naturalBreaksEnabled
-            autoCheckUpdatesToggle.checked = currentConfig.autoCheckUpdatesEnabled
+            for (const [input, key] of [
+                [workInput, 'workMinutes'], [breakInput, 'breakMinutes'], [strictToggle, 'strictMode'],
+                [fullscreenToggle, 'fullscreen'], [autostartToggle, 'autostartEnabled'],
+                [dndToggle, 'dndEnabled'], [naturalBreaksToggle, 'naturalBreaksEnabled'],
+                [autoCheckUpdatesToggle, 'autoCheckUpdatesEnabled']
+            ]) {
+                const numeric = input.type === 'number'
+                const render = value => {
+                    if (numeric) input.value = value
+                    else input.checked = value
+                }
+                render(currentConfig[key])
+                input.addEventListener('change', async () => {
+                    if (numeric && (!input.value || !input.checkValidity())) {
+                        render(currentConfig[key])
+                        showError('settings.invalid')
+                        return
+                    }
+                    input.disabled = true
+                    try {
+                        await persistConfig({ [key]: numeric ? Number(input.value) : input.checked })
+                    } catch {
+                        // persistConfig has already reloaded the last committed settings.
+                    } finally {
+                        render(currentConfig[key])
+                        if (key === 'autostartEnabled') {
+                            try { render(await invoke('get_autostart_enabled')) }
+                            catch { showError('settings.startupFailed') }
+                        }
+                        input.disabled = false
+                    }
+                })
+            }
             syncLanguagePicker()
             syncCopyStyleButtons()
-
             invoke('get_autostart_enabled')
-                .then((enabled) => {
-                    autostartToggle.checked = enabled
-                    currentConfig.autostartEnabled = enabled
-                })
-                .catch((error) => {
-                    console.warn('读取系统开机自启状态失败，使用配置状态。', error)
-                })
-
-            workInput.addEventListener('change', async (event) => {
-                await persistConfig({ workMinutes: Number(event.target.value) })
-            })
-
-            breakInput.addEventListener('change', async (event) => {
-                await persistConfig({ breakMinutes: Number(event.target.value) })
-            })
-
-            strictToggle.addEventListener('change', async (event) => {
-                await persistConfig({ strictMode: event.target.checked })
-            })
-
-            fullscreenToggle.addEventListener('change', async (event) => {
-                await persistConfig({ fullscreen: event.target.checked })
-            })
-
-            autostartToggle.addEventListener('change', async (event) => {
-                const requested = event.target.checked
-                try {
-                    await persistConfig({ autostartEnabled: requested })
-                    const enabled = await invoke('get_autostart_enabled')
-                    autostartToggle.checked = enabled
-                    currentConfig.autostartEnabled = enabled
-                } catch (error) {
-                    console.error('更新系统开机自启失败。', error)
-                    autostartToggle.checked = !requested
-                    currentConfig.autostartEnabled = !requested
-                }
-            })
-
-            dndToggle.addEventListener('change', async (event) => {
-                await persistConfig({ dndEnabled: event.target.checked })
-            })
-
-            naturalBreaksToggle.addEventListener('change', async (event) => {
-                await persistConfig({ naturalBreaksEnabled: event.target.checked })
-            })
-
-            autoCheckUpdatesToggle.addEventListener('change', async (event) => {
-                await persistConfig({ autoCheckUpdatesEnabled: event.target.checked })
-            })
+                .then(enabled => { if (!autostartToggle.disabled) autostartToggle.checked = enabled })
+                .catch(() => showError('settings.startupFailed'))
 
             copyStyleButtons.forEach((button) => {
                 button.addEventListener('click', async (event) => {
@@ -1588,9 +1494,8 @@
                         return
                     }
 
-                    await persistConfig({ copyStyle })
+                    try { await persistConfig({ copyStyle }) } catch { return }
                     applyLanguage(currentConfig.language)
-                    await refreshVideoListIfLoaded()
                 })
             })
 
@@ -1601,7 +1506,29 @@
                 setLanguageMenuOpen(!isOpen)
             })
 
-            languageMenu.querySelectorAll('[data-language-option]').forEach((option) => {
+            const languages = [...languageMenu.querySelectorAll('[data-language-option]')]
+            languagePicker.addEventListener('keydown', event => {
+                if (shortcutCaptureActive) return
+                if (event.key === 'Escape' && !languageMenu.hidden) {
+                    event.preventDefault()
+                    setLanguageMenuOpen(false)
+                    languageTrigger.focus({ preventScroll: true })
+                    return
+                }
+                if (!['ArrowDown','ArrowUp','Home','End'].includes(event.key)) return
+                event.preventDefault()
+                const wasClosed = languageMenu.hidden
+                if (wasClosed) setLanguageMenuOpen(true)
+                const index = languages.indexOf(document.activeElement)
+                const step = wasClosed ? 0 : event.key === 'ArrowDown' ? 1 : -1
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? languages.length - 1
+                    : (index + step + languages.length) % languages.length
+                languages[next].focus()
+            })
+            languagePicker.addEventListener('focusout', event => {
+                if (!languagePicker.contains(event.relatedTarget)) setLanguageMenuOpen(false)
+            })
+            languages.forEach((option) => {
                 option.addEventListener('click', async (event) => {
                     event.preventDefault()
                     const language = option.getAttribute('data-language-option')
@@ -1610,9 +1537,9 @@
                     }
 
                     setLanguageMenuOpen(false)
-                    await persistConfig({ language })
+                    languageTrigger.focus({ preventScroll: true })
+                    try { await persistConfig({ language }) } catch { return }
                     applyLanguage(currentConfig.language)
-                    await refreshVideoListIfLoaded()
                 })
             })
 
@@ -1665,32 +1592,37 @@
                 await saveResetCycleShortcut(DEFAULT_RESET_CYCLE_SHORTCUT)
             })
 
-            document.querySelectorAll('input[name="setting-break-strategy"]').forEach((radio) => {
-                radio.checked = radio.value === currentConfig.breakStrategy
-                radio.addEventListener('change', async (event) => {
-                    if (event.target.checked) {
-                        await persistConfig({ breakStrategy: event.target.value })
-                    }
-                })
-            })
-
-            document.querySelectorAll('input[name="setting-fullscreen-fit-mode"]').forEach((radio) => {
-                radio.checked = radio.value === currentConfig.fullscreenFitMode
-                radio.addEventListener('change', async (event) => {
-                    if (event.target.checked) {
-                        await persistConfig({ fullscreenFitMode: event.target.value })
-                    }
-                })
-            })
+            for (const [name, field] of [['setting-break-strategy', 'breakStrategy'], ['setting-fullscreen-fit-mode', 'fullscreenFitMode']]) {
+                const radios = document.getElementsByName(name)
+                for (const radio of radios) {
+                    radio.checked = radio.value === currentConfig[field]
+                    radio.addEventListener('change', async () => {
+                        if (!radio.checked) return
+                        try { await persistConfig({ [field]: radio.value }) }
+                        catch { radios.forEach(item => { item.checked = item.value === currentConfig[field] }) }
+                    })
+                }
+            }
         }
 
         async function loadRuntimeInfo() {
             const info = await invoke('get_runtime_info')
             runtimeInfo = info || runtimeInfo
+            if (typeof info?.dashboardVisible === 'boolean') {
+                nativeVisible = info.dashboardVisible
+                updateVisibility()
+            }
             updateUiState.currentVersion = runtimeInfo.version || updateUiState.currentVersion
             setVersionDisplays(runtimeInfo.version)
 
             const dndToggle = document.getElementById('setting-dnd-enabled')
+            if (runtimeInfo.settingsProtected) showError('settings.protected')
+            if (runtimeInfo.idleSupported === false) {
+                document.getElementById('setting-natural-breaks-enabled').disabled = true
+                const idle = document.getElementById('idle-description')
+                idle.setAttribute('data-i18n', 'home.naturalUnsupported')
+                idle.textContent = t('home.naturalUnsupported')
+            }
             const dndDescription = document.getElementById('dnd-description')
             const dndSupported = runtimeInfo.dndSupported !== false
             if (dndToggle) {
@@ -1708,11 +1640,17 @@
         }
 
         async function startBreakNow() {
+            const button = document.getElementById('btn-start-break-now')
+            const status = document.getElementById('launch-status')
+            button.disabled = true
+            status.textContent = t('home.starting')
             try {
                 await invoke('start_break_now_command')
             } catch (error) {
-                console.error('立即开始休息失败', error)
-                alert(String(error))
+                showError(t(String(error)) === String(error) ? 'home.launchFailed' : error)
+            } finally {
+                button.disabled = false
+                status.textContent = ''
             }
         }
 
@@ -1757,12 +1695,14 @@
                     notes: '',
                     publishedAt: '',
                     progressPercent: null,
-                    errorMessage: String(error)
+                    errorMessage: String(error).startsWith('updates.') ? String(error) : 'updates.failed'
                 })
             }
         }
 
         async function installUpdate() {
+            if (updateUiState.phase !== 'available' || !updateUiState.latestVersion) return
+            const expectedVersion = updateUiState.latestVersion
             setUpdateUiState({
                 phase: 'downloading',
                 auto: false,
@@ -1771,9 +1711,9 @@
             })
 
             try {
-                const result = await invoke('install_update')
+                const result = await invoke('install_update', { expectedVersion })
                 setUpdateUiState({
-                    phase: 'installing',
+                    phase: 'installed',
                     latestVersion: result && result.version ? result.version : updateUiState.latestVersion,
                     progressPercent: 100,
                     errorMessage: ''
@@ -1782,34 +1722,21 @@
                 setUpdateUiState({
                     phase: 'error',
                     progressPercent: null,
-                    errorMessage: String(error)
+                    errorMessage: String(error).startsWith('updates.') ? String(error) : 'updates.failed'
                 })
             }
         }
 
         function bindReliableAction(element, action) {
-            if (!element) return
-
-            let lastTriggeredAt = 0
-            const runAction = async (event) => {
-                if (event.type === 'pointerup' && event.button !== 0) return
-                const now = Date.now()
-                if (now - lastTriggeredAt < 180) return
-                lastTriggeredAt = now
-                event.preventDefault()
-                event.stopPropagation()
+            element.addEventListener('click', async event => {
+                if (event.button !== 0 || element.getAttribute('aria-busy') === 'true') return
+                element.setAttribute('aria-busy', 'true')
                 try {
                     await action()
                 } catch (error) {
-                    console.error('控制中心操作执行失败', error)
-                }
-            }
-
-            element.addEventListener('pointerup', runAction)
-            element.addEventListener('click', runAction)
-            element.addEventListener('keydown', (event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                    void runAction(event)
+                    showError(error)
+                } finally {
+                    element.removeAttribute('aria-busy')
                 }
             })
         }
@@ -1830,215 +1757,12 @@
 
             listen('update-download-progress', (event) => {
                 const payload = event.payload || {}
-                const percent = Number.isFinite(Number(payload.percent))
-                    ? Number(payload.percent)
-                    : updateUiState.progressPercent
-
-                if (payload.stage === 'downloading') {
-                    setUpdateUiState({
-                        phase: 'downloading',
-                        latestVersion: payload.version || updateUiState.latestVersion,
-                        progressPercent: percent
-                    })
-                    return
-                }
-
-                if (payload.stage === 'installing') {
-                    setUpdateUiState({
-                        phase: 'installing',
-                        latestVersion: payload.version || updateUiState.latestVersion,
-                        progressPercent: 100
-                    })
-                }
-            })
-        }
-
-        async function refreshVideoList() {
-            const path = currentConfig.videoSource
-            const videoSourceDisplay = document.getElementById('video-source-path-display')
-            const playlist = document.getElementById('video-playlist')
-            const generation = ++videoRefreshGeneration
-
-            videoSourceDisplay.textContent = path || t('media.noSource')
-            renderPlaylistMessage(playlist, 'media.loadingMetadata')
-
-            if (playlistSortable) {
-                playlistSortable.destroy()
-                playlistSortable = null
-            }
-
-            if (!path) {
-                videoQueuePreview = { nextVideoPath: '', playableVideos: [] }
-                videoLibraryLoaded = true
-                setVideoCountDisplay(0)
-                renderNextVideoPreview()
-                renderPlaylistMessage(playlist, 'media.noSourcePlaylist')
-                return
-            }
-
-            try {
-                const snapshot = await loadVideoLibrarySnapshot()
-                if (generation !== videoRefreshGeneration) return
-
-                const list = [...snapshot.videos]
-                videoLibraryLoaded = true
-                setVideoCountDisplay(list.length)
-                renderNextVideoPreview()
-                playlist.innerHTML = ''
-
-                if (list.length === 0) {
-                    renderPlaylistMessage(playlist, 'media.noneMatched')
-                    return
-                }
-
-                const order = Array.isArray(currentConfig.customVideoOrder) ? [...currentConfig.customVideoOrder] : []
-                const orderIndex = new Map(order.map((videoPath, index) => [videoPath, index]))
-                const disabledVideos = new Set(currentConfig.disabledVideos || [])
-                const metadataEntries = []
-
-                list.sort((left, right) => {
-                    const leftIndex = orderIndex.get(left) ?? Number.MAX_SAFE_INTEGER
-                    const rightIndex = orderIndex.get(right) ?? Number.MAX_SAFE_INTEGER
-                    return leftIndex - rightIndex || left.localeCompare(right)
-                })
-
-                for (const videoPath of list) {
-                    const filename = getVideoFilename(videoPath)
-                    const listItem = document.createElement('li')
-                    listItem.dataset.path = videoPath
-                    listItem.className = 'playlist-item'
-                    if (videoQueuePreview?.nextVideoPath === videoPath) {
-                        listItem.classList.add('is-next')
-                    }
-
-                    const handle = document.createElement('span')
-                    handle.className = 'drag-handle'
-                    handle.textContent = '⠿'
-
-                    const checkbox = document.createElement('input')
-                    checkbox.type = 'checkbox'
-                    checkbox.checked = !disabledVideos.has(videoPath)
-                    checkbox.setAttribute('aria-label', t('media.videoEnabledAria', { filename }))
-                    checkbox.style.flexShrink = '0'
-                    checkbox.style.cursor = 'pointer'
-                    checkbox.addEventListener('change', async (event) => {
-                        checkbox.disabled = true
-                        if (event.target.checked) {
-                            disabledVideos.delete(videoPath)
-                        } else {
-                            disabledVideos.add(videoPath)
-                        }
-
-                        currentConfig = await persistConfig({
-                            disabledVideos: Array.from(disabledVideos)
-                        })
-                        await refreshVideoList()
-                    })
-
-                    const metaColumn = document.createElement('div')
-                    metaColumn.className = 'playlist-meta'
-
-                    const textSpan = document.createElement('span')
-                    textSpan.className = 'playlist-title'
-                    textSpan.textContent = `${filename} (${t('media.loading')})`
-                    metaColumn.appendChild(textSpan)
-
-                    if (videoQueuePreview?.nextVideoPath === videoPath) {
-                        const nextBadge = document.createElement('span')
-                        nextBadge.className = 'playlist-badge'
-                        nextBadge.textContent = t('media.nextVideoBadge')
-                        metaColumn.appendChild(nextBadge)
-                    }
-
-                    const nextButton = document.createElement('button')
-                    nextButton.type = 'button'
-                    nextButton.className = 'playlist-next-button'
-                    nextButton.textContent = t('media.setAsNext')
-                    nextButton.disabled = disabledVideos.has(videoPath)
-                        || videoQueuePreview?.nextVideoPath === videoPath
-                    nextButton.addEventListener('click', async () => {
-                        nextButton.disabled = true
-                        currentConfig = await invoke('set_next_video_path', { videoPath })
-                        await refreshVideoList()
-                    })
-
-                    listItem.appendChild(handle)
-                    listItem.appendChild(checkbox)
-                    listItem.appendChild(metaColumn)
-                    listItem.appendChild(nextButton)
-                    playlist.appendChild(listItem)
-                    metadataEntries.push({ videoPath, filename, textSpan })
-                }
-
-                void hydrateVideoDurations(metadataEntries, generation)
-
-                if (typeof Sortable !== 'undefined') {
-                    playlistSortable = Sortable.create(playlist, {
-                        handle: '.drag-handle',
-                        animation: 150,
-                        forceFallback: true,
-                        fallbackTolerance: 3,
-                        ghostClass: 'sortable-ghost',
-                        chosenClass: 'sortable-chosen',
-                        onEnd: async (evt) => {
-                            const newOrder = Array.from(playlist.querySelectorAll('li')).map((item) => item.dataset.path)
-                            const movedPath = newOrder[evt.newIndex] || ''
-                            const nextVideoPath = movedPath || newOrder[0] || ''
-                            currentConfig = await persistConfig({
-                                customVideoOrder: newOrder,
-                                nextVideoPath
-                            })
-                            await refreshVideoList()
-                        }
-                    })
-                }
-            } catch (error) {
-                if (generation !== videoRefreshGeneration) return
-                videoLibraryLoaded = false
-                console.error('视频列表加载失败', error)
-                renderPlaylistMessage(playlist, 'media.readError')
-            }
-        }
-
-        async function refreshVideoListIfLoaded() {
-            if (videoLibraryLoaded) {
-                await refreshVideoList()
-            }
-        }
-
-        async function bindVideoSourceActions() {
-            document.getElementById('btn-select-dir').addEventListener('click', async () => {
-                try {
-                    const selected = await invoke('plugin:dialog|open', { options: { directory: true } })
-                    if (typeof selected === 'string' && selected.length > 0) {
-                        await persistConfig({ videoSource: selected })
-                        videoDurationCache.clear()
-                        await refreshVideoList()
-                    }
-                } catch (error) {
-                    console.error('目录选择失败', error)
-                    alert(t('media.selectDirectoryFailed'))
-                }
-            })
-
-            document.getElementById('btn-select-file').addEventListener('click', async () => {
-                try {
-                    const selected = await invoke('plugin:dialog|open', {
-                        options: {
-                            directory: false,
-                            filters: [{ name: 'Video', extensions: ['mp4', 'webm'] }]
-                        }
-                    })
-
-                    if (typeof selected === 'string' && selected.length > 0) {
-                        await persistConfig({ videoSource: selected })
-                        videoDurationCache.clear()
-                        await refreshVideoList()
-                    }
-                } catch (error) {
-                    console.error('文件选择失败', error)
-                    alert(t('media.selectFileFailed'))
-                }
+                const order = ['downloading', 'verifying', 'installing']
+                if (!order.includes(updateUiState.phase) || payload.version !== updateUiState.latestVersion
+                    || order.indexOf(payload.stage) < order.indexOf(updateUiState.phase)) return
+                const percent = Number.isFinite(payload.percent) ? Math.trunc(payload.percent) : null
+                if (updateUiState.phase === payload.stage && updateUiState.progressPercent === percent) return
+                setUpdateUiState({ phase: payload.stage, progressPercent: percent })
             })
         }
 
@@ -2048,6 +1772,14 @@
 
         async function bootstrap() {
             bindWindowControls()
+            await listen('runtime-warning', event => showError(event.payload))
+            await listen('dashboard-visibility', event => {
+                nativeVisible = event.payload
+                updateVisibility()
+            })
+            await listen('break-opening', ({ payload }) => {
+                document.getElementById('launch-status').textContent = payload.total ? t('home.opening', payload) : ''
+            })
             currentConfig = await configApi.loadConfig()
             orderSystemSections()
             applyLanguage(currentConfig.language)
@@ -2055,22 +1787,22 @@
             bindNavigation()
             bindThemeSelector()
             bindSettings()
-            bindVideoSourceActions()
+            await bindLibrary()
             bindUpdateControls()
             applyTheme(currentConfig.theme)
             await loadRuntimeInfo()
             updateTimerDisplay(await invoke('get_timer_status'))
             bindReminderControls()
-            const videoCount = currentConfig.videoSource
-                ? await invoke('get_video_count', { sourcePath: currentConfig.videoSource })
-                : 0
-            setVideoCountDisplay(videoCount)
+            window.addEventListener('focus', dashboardClock.refresh)
+            document.addEventListener('visibilitychange', updateVisibility)
+            void loadVisibleCount()
             if (currentConfig.autoCheckUpdatesEnabled) {
                 void checkForUpdates({ auto: true })
             }
         }
 
         bootstrap().catch((error) => {
+            showError(error)
             console.error('控制台初始化失败', error)
         })
     </script>

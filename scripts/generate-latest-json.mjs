@@ -1,101 +1,29 @@
+// Local Windows preview only. A partial manifest must never replace the public latest.json.
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { checkVersion, notes, tag, windows } from './release-assets.mjs'
 
-const scriptDir = path.dirname(fileURLToPath(import.meta.url))
-const projectRoot = path.resolve(scriptDir, '..')
-const packageJsonPath = path.join(projectRoot, 'package.json')
-const changelogPath = path.join(projectRoot, 'CHANGELOG.md')
-const bundleRoot = path.join(projectRoot, 'src-tauri', 'target', 'release', 'bundle')
-const outputDir = path.join(bundleRoot, 'updater')
-const outputPath = path.join(outputDir, 'latest.json')
-
-function normalizeRepositoryUrl(repository) {
-  const value = typeof repository === 'string' ? repository : repository?.url
-  if (!value) {
-    throw new Error('package.json 中缺少 repository.url，无法生成 GitHub Release 下载地址。')
-  }
-
-  return value
-    .replace(/^git\+/, '')
-    .replace(/^git@github\.com:/, 'https://github.com/')
-    .replace(/\.git$/, '')
-}
-
-function escapeRegex(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function readReleaseNotes(version) {
-  if (!fs.existsSync(changelogPath)) {
-    return ''
-  }
-
-  const changelog = fs.readFileSync(changelogPath, 'utf8')
-  const sections = changelog.split(/^##\s+/m).map((section) => section.trim()).filter(Boolean)
-  const section = sections.find((entry) => {
-    const heading = entry.split(/\r?\n/, 1)[0] || ''
-    return heading.startsWith(`v${version}`) || heading.startsWith(version)
-  }) || ''
-
-  return section
-    .split(/\r?\n/)
-    .slice(1)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join('\n')
-}
-
-function pickWindowsArtifact(version) {
-  const nsisDir = path.join(bundleRoot, 'nsis')
-  const msiDir = path.join(bundleRoot, 'msi')
-  const candidates = [
-    path.join(nsisDir, `vitality-keeper_${version}_x64-setup.exe`),
-    path.join(msiDir, `vitality-keeper_${version}_x64_en-US.msi`)
-  ]
-
-  const artifactPath = candidates.find((candidate) => fs.existsSync(candidate))
-  if (!artifactPath) {
-    throw new Error('未找到可用的 Windows 安装包，请先执行 npm run build。')
-  }
-
-  const signaturePath = `${artifactPath}.sig`
-  if (!fs.existsSync(signaturePath)) {
-    throw new Error(`未找到签名文件：${signaturePath}`)
-  }
-
-  return {
-    artifactPath,
-    artifactName: path.basename(artifactPath),
-    signature: fs.readFileSync(signaturePath, 'utf8').trim()
-  }
-}
-
-const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'))
-const version = String(packageJson.version || '').trim()
-if (!version) {
-  throw new Error('package.json 中缺少 version。')
-}
-
-const repositoryUrl = normalizeRepositoryUrl(packageJson.repository)
-const releaseTag = process.env.VITALITY_KEEPER_RELEASE_TAG || `v${version}`
-const releaseNotes = readReleaseNotes(version)
-const windowsArtifact = pickWindowsArtifact(version)
-const releaseAssetUrl = `${repositoryUrl}/releases/download/${releaseTag}/${windowsArtifact.artifactName}`
-
+checkVersion(process.env.VITALITY_KEEPER_RELEASE_TAG || tag)
+const target = process.env.CARGO_TARGET_DIR || fileURLToPath(new URL('../src-tauri/target', import.meta.url))
+const bundle = path.resolve(target, 'release/bundle')
+const files = windows.map((name, i) => path.join(bundle, ['nsis', 'msi'][i], name))
+const file = files.find(f => fs.existsSync(f) && fs.existsSync(f + '.sig'))
+if (!file) throw Error('A signed local Windows installer is required.')
+const signature = fs.readFileSync(file + '.sig','utf8').trim()
+if (!signature) throw Error('The release signature is empty.')
 const manifest = {
-  version: releaseTag,
-  notes: releaseNotes,
+  version: tag,
+  notes: notes(),
   pub_date: new Date().toISOString(),
   platforms: {
     'windows-x86_64': {
-      signature: windowsArtifact.signature,
-      url: releaseAssetUrl
+      signature,
+      url: 'https://github.com/qingmiao-tech/vitality-keeper/releases/download/' + tag + '/' + path.basename(file)
     }
   }
 }
-
-fs.mkdirSync(outputDir, { recursive: true })
-fs.writeFileSync(outputPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
-
-console.log(`Generated ${outputPath}`)
+const output = path.join(bundle,'updater','latest.windows.json')
+fs.mkdirSync(path.dirname(output), { recursive:true })
+fs.writeFileSync(output, JSON.stringify(manifest,null,2) + '\n')
+console.log('Windows preview only (not for publication): ' + output)

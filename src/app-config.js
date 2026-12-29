@@ -1,6 +1,8 @@
 (() => {
   const SUPPORTED_LANGUAGES = ['zh-CN', 'en-US', 'ar']
   const DEFAULT_CONFIG = Object.freeze({
+    revision: 0,
+    queueRevision: 0,
     strictMode: false,
     fullscreen: true,
     fullscreenFitMode: 'cover',
@@ -30,6 +32,8 @@
 
   function normalizeConfig(value = {}) {
     return {
+      revision: Number(value.revision) || 0,
+      queueRevision: Number(value.queueRevision) || 0,
       strictMode: value.strictMode === true,
       fullscreen: value.fullscreen !== false,
       fullscreenFitMode: value.fullscreenFitMode === 'contain' ? 'contain' : DEFAULT_CONFIG.fullscreenFitMode,
@@ -59,24 +63,31 @@
     }
 
     const loaded = await window.__TAURI__.core.invoke('get_app_config')
-    cachedConfig = normalizeConfig(loaded)
+    return acceptConfig(loaded)
+  }
+
+  function acceptConfig(config) {
+    if (!cachedConfig || (config.revision ?? 0) >= cachedConfig.revision) {
+      cachedConfig = normalizeConfig(config)
+    }
     return cloneConfig(cachedConfig)
   }
 
-  function saveConfig(patch = {}) {
+  function write(command, payload) {
     const operation = saveQueue.then(async () => {
-      const current = cachedConfig ?? (await loadConfig())
-      const nextConfig = normalizeConfig({ ...current, ...patch })
-      const saved = await window.__TAURI__.core.invoke('update_app_config', {
-        config: nextConfig
-      })
-
-      cachedConfig = normalizeConfig(saved)
-      return cloneConfig(cachedConfig)
+      const saved = await window.__TAURI__.core.invoke(command, payload)
+      return saved === null ? null : acceptConfig(saved)
     })
-
     saveQueue = operation.catch(() => undefined)
     return operation
+  }
+
+  function saveConfig(patch = {}, queueRevision) {
+    return write('update_app_config', { config: cloneConfig(patch), queueRevision })
+  }
+
+  function chooseNext(videoPath, queueRevision) {
+    return write('set_next_video_path', { videoPath, queueRevision })
   }
 
   function getCachedConfig() {
@@ -87,6 +98,9 @@
     defaults: cloneConfig(DEFAULT_CONFIG),
     loadConfig,
     saveConfig,
+    chooseNext,
+    selectSource: directory => write('select_video_source', { directory }),
+    acceptConfig,
     getCachedConfig
   }
 })()

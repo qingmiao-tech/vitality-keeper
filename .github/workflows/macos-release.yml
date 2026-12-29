@@ -1,167 +1,195 @@
-name: macOS Release
+name: Desktop Release
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "GitHub Release 标签，留空则自动使用 v<package.json version>"
-        required: false
-        default: ""
+        description: "Existing tag (defaults to the product version)"
         type: string
+        default: ""
       release_name:
-        description: "GitHub Release 标题，留空则自动生成"
-        required: false
-        default: ""
+        description: "Release title"
         type: string
+        default: ""
       release_draft:
-        description: "是否先创建草稿 Release"
-        required: true
+        description: "Keep the verified release as a draft"
+        type: boolean
         default: true
-        type: boolean
       prerelease:
-        description: "是否标记为预发布"
-        required: true
-        default: false
+        description: "Publish as a prerelease, never as latest"
         type: boolean
+        default: false
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  publish-macos:
-    name: Build macOS ${{ matrix.arch_name }}
-    runs-on: macos-latest
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: check
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+        run: |
+          tag=$(node scripts/release-assets.mjs version "$TAG")
+          test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$(git rev-parse HEAD)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - run: npm test
+
+  bundles:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin
-            arch_name: AppleSilicon
-          - target: x86_64-apple-darwin
-            arch_name: Intel
-
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bundles: app,dmg
+    runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Resolve release metadata
-        id: release_meta
-        shell: bash
-        run: |
-          version=$(node -p "require('./package.json').version")
-
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag="${{ inputs.release_tag }}"
-            name="${{ inputs.release_name }}"
-            draft="${{ inputs.release_draft }}"
-            prerelease="${{ inputs.prerelease }}"
-          else
-            tag="${GITHUB_REF_NAME}"
-            name=""
-            draft="false"
-            prerelease="false"
-          fi
-
-          if [ -z "$tag" ]; then
-            tag="v${version}"
-          fi
-
-          if [ -z "$name" ]; then
-            name="Vitality Keeper ${tag}"
-          fi
-
-          {
-            echo "tag=$tag"
-            echo "name=$name"
-            echo "draft=$draft"
-            echo "prerelease=$prerelease"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Detect Apple signing secrets
-        id: apple_signing
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: |
-          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
         with:
-          node-version: lts/*
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
           cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@v2
         with:
-          workspaces: |
-            src-tauri -> target
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build and release macOS bundles with Apple certificate
-        if: ${{ steps.apple_signing.outputs.enabled == 'true' }}
-        uses: tauri-apps/tauri-action@v0.6.2
+          workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
+      - run: npm ci
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
+      - name: Build installers and signed update archives
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        with:
-          tagName: ${{ steps.release_meta.outputs.tag }}
-          releaseName: ${{ steps.release_meta.outputs.name }}
-          releaseBody: |
-            macOS release for Vitality Keeper.
-
-            Included artifacts:
-            - .app bundle
-            - .dmg installer
-
-            Build target: ${{ matrix.target }}
-          releaseDraft: ${{ steps.release_meta.outputs.draft }}
-          prerelease: ${{ steps.release_meta.outputs.prerelease }}
-          args: --bundles app,dmg --target ${{ matrix.target }}
-
-      - name: Build and release macOS bundles without Apple certificate
-        if: ${{ steps.apple_signing.outputs.enabled == 'false' }}
-        uses: tauri-apps/tauri-action@v0.6.2
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          TARGET: ${{ matrix.target }}
+          BUNDLES: ${{ matrix.bundles }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          elif [ -z "$APPLE_ID" ]; then
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          npm run build -- --target "$TARGET" --bundles "$BUNDLES" -- --locked
+      - name: Check macOS application version and architecture
+        if: runner.os == 'macOS'
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          app="src-tauri/target/$TARGET/release/bundle/macos/vitality-keeper.app/Contents"
+          version=$(node -p "require('./package.json').version")
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "$version"
+          arch=x86_64
+          if [ "$TARGET" = aarch64-apple-darwin ]; then arch=arm64; fi
+          lipo "$app/MacOS/vitality-keeper" -verify_arch "$arch"
+          dmg_arch=x64
+          if [ "$arch" = arm64 ]; then dmg_arch=aarch64; fi
+          image="src-tauri/target/$TARGET/release/bundle/dmg/vitality-keeper_${version}_${dmg_arch}.dmg"
+          mount_dir=$(mktemp -d)
+          hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          contents="$mount_dir/vitality-keeper.app/Contents"
+          test "$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")" = "$version"
+          lipo "$contents/MacOS/vitality-keeper" -verify_arch "$arch"
+      - name: Check Windows executable version and machine
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $file = Get-Item 'src-tauri/target/x86_64-pc-windows-msvc/release/vitality-keeper.exe'
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($file.VersionInfo.ProductVersion -notin @($version, "$version.0")) { throw 'Version mismatch' }
+          $pe = [IO.File]::ReadAllBytes($file.FullName)
+          if ([BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe,60)+4) -ne 0x8664) { throw 'Not x64' }
+      - name: Collect release files without publishing
+        run: node scripts/release-assets.mjs collect ${{ matrix.target }} src-tauri/target/${{ matrix.target }}/release/bundle staged
+      - uses: actions/upload-artifact@v4
         with:
-          tagName: ${{ steps.release_meta.outputs.tag }}
-          releaseName: ${{ steps.release_meta.outputs.name }}
-          releaseBody: |
-            macOS release for Vitality Keeper.
+          name: bundles-${{ matrix.target }}
+          path: staged/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
-            Included artifacts:
-            - .app bundle
-            - .dmg installer
-
-            Build target: ${{ matrix.target }}
-
-            Note:
-            This build does not use an Apple certificate. For external distribution, add Apple signing and notarization secrets.
-          releaseDraft: ${{ steps.release_meta.outputs.draft }}
-          prerelease: ${{ steps.release_meta.outputs.prerelease }}
-          args: --bundles app,dmg --target ${{ matrix.target }}
+  publish:
+    needs: [preflight, bundles]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: release-verifier
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundles-*
+          path: staged
+          merge-multiple: true
+      - name: Verify all signed assets before producing the combined manifest
+        env:
+          VITALITY_KEEPER_RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --example verify_update
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot build verifier' }
+          node scripts/release-assets.mjs prepare staged src-tauri/target/debug/examples/verify_update.exe
+      - name: Stage a draft, verify remote digests, then publish once
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          TITLE: ${{ inputs.release_name }}
+          DRAFT: ${{ inputs.release_draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [ -z "$TITLE" ]; then TITLE="Vitality Keeper $TAG"; fi
+          node -e "process.stdout.write(require('./staged/latest.json').notes)" > release-body.md
+          gh release create "$TAG" --verify-tag --draft --title "$TITLE" --notes-file release-body.md staged/*
+          node scripts/release-assets.mjs verify-remote staged
+          if [ "$DRAFT" != true ]; then
+            if [ "$PRERELEASE" = true ]; then
+              gh release edit "$TAG" --draft=false --prerelease --latest=false
+            else
+              gh release edit "$TAG" --draft=false --latest
+            fi
+          fi

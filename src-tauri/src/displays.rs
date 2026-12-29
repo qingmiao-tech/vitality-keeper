@@ -1,0 +1,262 @@
+//! Physical bounds are kept separate from page-local CSS pixels.
+use super::session::{ScreenState, Session};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) struct Display {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale_milli: u32,
+}
+
+#[derive(Debug)]
+pub(super) struct Slot {
+    pub label: String,
+    pub attempts: u8,
+    pub created_ms: u64,
+    pub shown: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Roster {
+    pub slots: BTreeMap<Display, Slot>,
+    serial: u32,
+    pub checking: bool,
+    pub next_check: u64,
+    pub warned: bool,
+    pub exhausted: bool,
+    pub unready_since: Option<u64>,
+}
+
+#[derive(Default)]
+pub(super) struct Plan {
+    pub close: Vec<String>,
+    pub open: Vec<(Display, String)>,
+}
+
+impl Session {
+    pub fn plan(&mut self, displays: &[Display], now: u64, manual: bool) -> Plan {
+        let mut plan = Plan::default();
+        self.roster.slots.retain(|monitor, slot| {
+            if displays.contains(monitor) {
+                return true;
+            }
+            plan.close.push(slot.label.clone());
+            false
+        });
+        for label in &plan.close {
+            self.remove(label, now);
+        }
+        for monitor in displays {
+            let mut attempt = 1;
+            if let Some(slot) = self.roster.slots.get(monitor) {
+                let state = self.screens.get(&slot.label);
+                let age = now.saturating_sub(slot.created_ms);
+                let timed_out = state == Some(&ScreenState::Starting) && age >= 12_000;
+                // A renderer can stop sending events entirely. Recover only a
+                // playing leader, never a deliberately paused or finished page.
+                let silent_leader = self.media.leader.as_deref() == Some(&slot.label)
+                    && !self.media.paused
+                    && !self.media.completed
+                    && !self.media.video_path.is_empty()
+                    && now.saturating_sub(self.last_progress_ms) > 20_000;
+                let failed = !slot.shown
+                    || state == Some(&ScreenState::Failed)
+                    || timed_out
+                    || silent_leader;
+                if !failed {
+                    continue;
+                }
+                if !manual && (slot.attempts >= 3 || age < 1500) {
+                    if silent_leader && slot.attempts >= 3 {
+                        let label = slot.label.clone();
+                        self.fail(&label, "stall", now);
+                        plan.close.push(label);
+                    }
+                    continue;
+                }
+                if !manual {
+                    attempt = slot.attempts + 1;
+                }
+                let label = slot.label.clone();
+                self.remove(&label, now);
+                plan.close.push(label);
+            }
+            self.roster.serial += 1;
+            let label = format!(
+                "break_window_{}_{}",
+                self.media.session_id, self.roster.serial
+            );
+            self.expect(label.clone());
+            self.roster.slots.insert(
+                monitor.clone(),
+                Slot {
+                    label: label.clone(),
+                    attempts: attempt,
+                    created_ms: now,
+                    shown: false,
+                },
+            );
+            plan.open.push((monitor.clone(), label));
+        }
+        self.fallback_if_needed("decode", now);
+        plan
+    }
+
+    pub fn is_shown(&self, label: &str) -> bool {
+        self.roster
+            .slots
+            .values()
+            .any(|slot| slot.label == label && slot.shown)
+    }
+
+    pub fn shown(&mut self, label: &str) {
+        if let Some(slot) = self
+            .roster
+            .slots
+            .values_mut()
+            .find(|slot| slot.label == label)
+        {
+            slot.shown = true;
+        }
+    }
+
+    pub fn lost(&mut self, label: &str, now: u64) -> bool {
+        let Some(slot) = self
+            .roster
+            .slots
+            .values_mut()
+            .find(|slot| slot.label == label)
+        else {
+            return false;
+        };
+        slot.shown = false;
+        if !self.remove(label, now) {
+            return false;
+        }
+        self.screens.insert(label.into(), ScreenState::Unavailable);
+        self.update_counts();
+        self.fallback_if_needed("decode", now);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        session::{Action, Intent, Selection},
+        AppConfig,
+    };
+    fn display(x: i32) -> Display {
+        Display {
+            name: format!("out{x}"),
+            x,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_milli: 1250,
+        }
+    }
+    fn session() -> Session {
+        Session::new(
+            4,
+            &AppConfig::default(),
+            Selection {
+                path: "a.mp4".into(),
+                next: "b.mp4".into(),
+                revision: 0,
+                issue: None,
+                consumed: false,
+            },
+            0,
+            false,
+            0,
+        )
+    }
+    #[test]
+    fn a_missing_output_is_retried_without_rebuilding_the_healthy_one() {
+        let mut s = session();
+        let monitors = [display(-1920), display(0)];
+        let initial = s.plan(&monitors, 0, false);
+        let first = &initial.open[0].1;
+        let second = &initial.open[1].1;
+        s.shown(second);
+        s.apply(
+            second,
+            Intent {
+                session_id: 4,
+                action: Action::Ready {
+                    position: 0.,
+                    duration: 60.,
+                },
+            },
+            10,
+        );
+        let retry = s.plan(&monitors, 2100, false);
+        assert_eq!(retry.close.as_slice(), std::slice::from_ref(first));
+        assert_eq!(retry.open.len(), 1);
+        assert_eq!(retry.open[0].0, monitors[0]);
+        assert_ne!(&retry.open[0].1, first);
+        assert_eq!(s.media.leader.as_ref(), Some(second));
+        assert_eq!(s.media.expected_screens, 2);
+        let detached = s.plan(&monitors[1..], 2200, false);
+        assert_eq!(detached.close.len(), 1);
+        assert!(detached.open.is_empty());
+        assert_eq!(s.media.expected_screens, 1);
+        assert!(s.all_ready());
+    }
+
+    #[test]
+    fn a_silent_leader_is_replaced_without_disturbing_paused_or_healthy_screens() {
+        let mut s = session();
+        let monitors = [display(-1920), display(0)];
+        let initial = s.plan(&monitors, 0, false);
+        for (_, name) in &initial.open {
+            s.shown(name);
+            s.apply(
+                name,
+                Intent {
+                    session_id: 4,
+                    action: Action::Ready {
+                        position: 0.,
+                        duration: 60.,
+                    },
+                },
+                10,
+            );
+        }
+        s.media.paused = true;
+        assert!(s.plan(&monitors, 120_000, false).open.is_empty());
+        s.media.paused = false;
+        s.last_progress_ms = 120_001;
+        assert!(s.plan(&monitors, 140_000, false).open.is_empty());
+        let retry = s.plan(&monitors, 140_002, false);
+        assert_eq!(retry.open.len(), 1);
+        assert_eq!(retry.close, [initial.open[0].1.clone()]);
+        assert_eq!(s.media.leader.as_ref(), Some(&initial.open[1].1));
+        assert_eq!(s.media.ready_screens, 1);
+    }
+
+    #[test]
+    fn retries_are_bounded_and_manual_repair_does_not_reuse_a_stale_label() {
+        let mut s = session();
+        let monitors = [display(0)];
+        let mut labels = Vec::new();
+        for i in 0..3 {
+            let plan = s.plan(&monitors, i * 2100, false);
+            labels.push(plan.open[0].1.clone());
+        }
+        assert!(s.plan(&monitors, 10_000, false).open.is_empty());
+        let retry = s.plan(&monitors, 10_100, true);
+        assert_eq!(retry.open.len(), 1);
+        assert!(!labels.contains(&retry.open[0].1));
+        for old in labels {
+            assert!(!s.lost(&old, 11_000));
+        }
+        assert_eq!(s.media.expected_screens, 1);
+    }
+}

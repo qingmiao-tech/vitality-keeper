@@ -1,67 +1,20 @@
-# macOS Release Workflow
+# Desktop Release：Windows 和 macOS
 
-仓库已提供 GitHub Actions 工作流：
+[工作流](../.github/workflows/macos-release.yml)沿用原文件名，避免已有 Actions 链接失效。完整步骤见[中文发布指南](./updater-release.zh-CN.md)和 [English guide](./updater-release.en.md)。不再由多个作业分别写正式 Release 或 `latest.json`。
 
-- 文件位置：`.github/workflows/macos-release.yml`
-- 作用：在 `macos-latest` runner 上构建 Vitality Keeper 的 macOS `app` 与 `dmg` 发布包
+| 目标 | Runner | 安装包 | 应用内更新 |
+| --- | --- | --- | --- |
+| x86_64-pc-windows-msvc | windows-latest | x64-setup.exe、x64_en-US.msi | NSIS 与签名，MSI 也验签 |
+| aarch64-apple-darwin | macos-latest | aarch64.dmg | aarch64.app.tar.gz 与签名 |
+| x86_64-apple-darwin | macos-latest | x64.dmg | x64.app.tar.gz 与签名 |
 
-## 触发方式
+每个目标提供独立的 Actions artifact。任何架构排队失败、签名不可用、版本错误或远端校验不通过时，不发布部分清单。标签必须已存在，名称为 `vX.Y.Z`，指向当前构建提交。推送标签默认正式发布。手动触发时 `release_draft` 默认开启，`prerelease` 仅在允许公开时生效，`release_name` 可选。
 
-1. 手动触发
+## 签名和公证
 
-- 进入 GitHub 仓库的 `Actions`
-- 选择 `macOS Release`
-- 点击 `Run workflow`
-- 可选填写：
-  - `release_tag`
-  - `release_name`
-  - `release_draft`
-  - `prerelease`
+- 所有目标都需要与客户端公钥匹配的 `TAURI_SIGNING_PRIVATE_KEY`，以及密钥口令 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（如适用）。
+- Apple 代码签名使用 `APPLE_CERTIFICATE` 和 `APPLE_CERTIFICATE_PASSWORD`，公证使用 `APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID`。只向 macOS 构建步骤提供，避免将空的证书参数传给打包器。
+- 未设置 Apple 凭据时仍可构建并验签更新包；这不代表完成 Apple Developer ID 代码签名或公证。发布前应注明状态，分别在 Apple Silicon 和 Intel 机器测试安装、首次启动、系统权限、多屏、升级及退出。
+- CI 使用仓库默认令牌；只有汇总发布任务需要 `contents: write`。同一标签禁止并行发布。不要打印任何密钥内容。
 
-2. 推送标签自动触发
-
-- 推送形如 `v0.2.3` 的标签
-- 工作流会自动开始构建并上传 Release 资产
-
-## 构建产物
-
-- Apple Silicon：`aarch64-apple-darwin`
-- Intel：`x86_64-apple-darwin`
-- Bundles：`.app`、`.dmg`
-
-## Secrets 说明
-
-### 最低可运行
-
-如果不配置 Apple 证书，工作流会构建未公证的测试包，但仍需要 Tauri updater 签名 secrets：
-
-- `TAURI_SIGNING_PRIVATE_KEY`
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
-- 适合内部测试
-- 外部分发时，macOS 仍可能提示安全限制
-
-### 正式分发建议配置
-
-如需更正式的外部分发，请配置以下 secrets：
-
-- `APPLE_CERTIFICATE`
-- `APPLE_CERTIFICATE_PASSWORD`
-- `APPLE_ID`
-- `APPLE_PASSWORD`
-- `APPLE_TEAM_ID`
-
-说明：
-
-- `APPLE_CERTIFICATE` 为 `.p12` 证书的 base64 内容
-- `APPLE_PASSWORD` 建议使用 Apple app-specific password
-- `APPLE_TEAM_ID` 为 Apple Developer Team ID
-
-## 官方限制
-
-Tauri 官方要求 macOS bundle 在 Mac 环境中构建，因此本工作流使用 GitHub 的 macOS runner 来完成打包。
-
-参考：
-
-- <https://v2.tauri.app/distribute/macos-application-bundle/>
-- <https://v2.tauri.app/distribute/pipelines/github/>
-- <https://v2.tauri.app/distribute/sign/macos/>
+对于只在 Windows 本地修改界面、跑测试的贡献者，不需要上述发布凭据。
