@@ -17,17 +17,23 @@ function Get-Headroom {
 }
 if ((Get-Headroom) -lt 3072) {throw 'Insufficient free RAM or commit space for a safe desktop test'}
 $root=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
-$env:VK_TEST_SOURCE=(Resolve-Path -LiteralPath $Source).Path
-$env:VK_TEST_MODE=$Mode
-$env:CARGO_TARGET_DIR=[IO.Path]::GetFullPath($TargetDir)
-$env:TAURI_CONFIG='{"identifier":"com.kingmo.vitality-keeper.nativeqa.x07","productName":"Vitality QA","app":{"windows":[{"label":"main","url":"dashboard.html","visible":false,"width":1024,"height":720,"decorations":false,"title":"Vitality QA"}]}}'
+$sourcePath=(Resolve-Path -LiteralPath $Source).Path
+$targetPath=[IO.Path]::GetFullPath($TargetDir)
+$testConfig='{"identifier":"com.kingmo.vitality-keeper.nativeqa.x07","productName":"Vitality QA","app":{"windows":[{"label":"main","url":"dashboard.html","visible":false,"width":1024,"height":720,"decorations":false,"title":"Vitality QA"}]}}'
 if (!$SkipBuild) {
-    $options=@('build','--manifest-path',(Join-Path $root 'src-tauri/Cargo.toml'),'--release','--locked','--features','diagnostics,tauri/custom-protocol')
+    $options=@('build','--manifest-path',(Join-Path $root 'src-tauri/Cargo.toml'),'--target-dir',$targetPath,'--release','--locked','--features','diagnostics,tauri/custom-protocol')
     if ($Offline) { $options+='--offline' }
-    & cargo @options
-    if ($LASTEXITCODE -ne 0) { throw 'Native QA build failed' }
+    # An environment change outlives the script scope in an interactive shell.
+    $previousConfig=$env:TAURI_CONFIG
+    try {
+        $env:TAURI_CONFIG=$testConfig
+        & cargo @options
+        if ($LASTEXITCODE -ne 0) { throw 'Native QA build failed' }
+    } finally {
+        $env:TAURI_CONFIG=$previousConfig
+    }
 }
-$binary=(Resolve-Path -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release/vitality-keeper.exe')).Path
+$binary=(Resolve-Path -LiteralPath (Join-Path $targetPath 'release/vitality-keeper.exe')).Path
 if (!(rg -a -o -F 'com.kingmo.vitality-keeper.nativeqa.x07' $binary) -or !(rg -a -o -F 'audit_checkpoint' $binary)) {
     throw 'Not a diagnostics build'
 }
@@ -35,7 +41,7 @@ if (Get-Process -Name 'vitality-keeper' -ErrorAction SilentlyContinue | Where-Ob
     throw 'Another validation is running'
 }
 if (!$SkipBuild -and (Get-Headroom) -lt 3072) {throw 'Insufficient headroom after compilation, no test window started'}
-$logs=Join-Path $env:CARGO_TARGET_DIR ('reports/'+$Mode+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
+$logs=Join-Path $targetPath ('reports/'+$Mode+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
 $null=New-Item -ItemType Directory -Path $logs
 $out=Join-Path $logs 'qa.log'
 $err=Join-Path $logs 'webview.log'
@@ -44,7 +50,7 @@ if (!$TimeoutSeconds) { $TimeoutSeconds=if ($Mode -eq 'complete') {10800} elseif
 # A previous WebView2 instance may still own its folder while shutting down.
 # Only the hidden child receives this override, never the user's installed app.
 if ($ReuseTestProfile) {
-    $prior=Get-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "reports/$ReuseTestProfile")
+    $prior=Get-Item -LiteralPath (Join-Path $targetPath "reports/$ReuseTestProfile")
     $data=Get-Item -LiteralPath (Join-Path $prior.FullName 'webview-data')
     if ($data.LinkType -or $prior.LinkType -or !(Test-Path -LiteralPath (Join-Path $prior.FullName 'qa.log'))) {
         throw 'Only an existing, non-linked native QA directory is allowed'
@@ -55,7 +61,12 @@ if ($ReuseTestProfile) {
 } else {
     $profilePath=Join-Path $logs 'webview-data'
 }
-$overrides=@{ WEBVIEW2_USER_DATA_FOLDER=$profilePath }
+$overrides=@{
+    WEBVIEW2_USER_DATA_FOLDER=$profilePath
+    VK_TEST_SOURCE=$sourcePath
+    VK_TEST_MODE=$Mode
+    TAURI_CONFIG=$testConfig
+}
 if (!(Get-Command Start-Process).Parameters.ContainsKey('Environment')) {throw 'Use PowerShell 7.4 or later for isolated desktop checks'}
 $p=Start-Process -FilePath $binary -WindowStyle Hidden -WorkingDirectory $root -PassThru -RedirectStandardOutput $out -RedirectStandardError $err -Environment $overrides
 function Measure-ProcessTree([int]$RootId) {
