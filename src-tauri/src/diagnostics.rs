@@ -105,16 +105,6 @@ pub(super) async fn audit_scene(
             }
             None
         }
-        "recover" => {
-            for label in &labels {
-                let page = app.get_webview_window(label).ok_or("missing test view")?;
-                page.eval(
-                    "document.querySelector('#audio-recover-overlay:not([hidden])')?.click()",
-                )
-                .map_err(|_| "retry failed")?;
-            }
-            None
-        }
         "mute" => labels
             .iter()
             .find(|label| media.as_ref().and_then(|m| m.leader.as_ref()) != Some(*label))

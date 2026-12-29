@@ -117,7 +117,11 @@ if ($Mode -in @('single','double','refused','repeat')) {
         if (@($lines -match " $event ").Count -ne 1) {throw "Unexpected count for $event"}
     }
     if (@($lines -match ' ready-request ').Count -ne $screens -or !($lines -match " correct-screens $screens$")) {throw 'Missing screen acknowledgement'}
-    $lines | Where-Object {$_ -match ' (intent|ready-request|correct-screens|source-sets|play-calls|clicked|cursor-write) '}
+    if ($Mode -eq 'refused') {
+        $retries=@($lines -match ' retry-click ' | ForEach-Object { $_.Split(' ')[3] })
+        if ($retries.Count -ne $screens -or @($retries | Sort-Object -Unique).Count -ne $screens) {throw 'Expected exactly one recovery click per screen'}
+    }
+    $lines | Where-Object {$_ -match ' (intent|ready-request|correct-screens|source-sets|play-calls|clicked|cursor-write|retry-click) '}
 }
 if ($Mode -eq 'controls') {
     foreach ($event in @('drift-ms','control-ms')) {

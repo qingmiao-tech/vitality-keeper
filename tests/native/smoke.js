@@ -16,6 +16,20 @@
     const video = document.querySelector('video')
     // The control test checks audio ownership without making any sound.
     video.volume = 0
+    if (window.vkRefuseOnce) {
+      // A session can exist before its windows do. Only this page knows that
+      // its first play was refused and the actual recovery button is usable.
+      const button = document.getElementById('audio-recover-overlay')
+      const recoverOnce = () => {
+        if (button.hidden || button.disabled || window.vkProbe.plays !== 1) return
+        observer.disconnect()
+        void checkpoint('retry-click',serial)
+        button.click()
+      }
+      const observer = new MutationObserver(recoverOnce)
+      observer.observe(button,{attributes:true,attributeFilter:['hidden','disabled']})
+      recoverOnce()
+    }
     window.vitalityQAProbe = (sequence,expected) => core.invoke('audit_sample', {sample:{
       correct:window.vkProbe.source === core.convertFileSrc(expected,'vkmedia'),
       plays:window.vkProbe.plays, sourceSets:window.vkProbe.sourceSets,
@@ -174,9 +188,12 @@
     await checkpoint('queue-stable')
     phase = 6
     if (['single','double','repeat','refused'].includes(mode)) {
+      phase = 31
+      const expected = mode === 'single' ? 1 : 2
       const readings=new Map()
+      let sequence=0
       const stop=await window.__TAURI__.event.listen('audit-sample',({payload})=>{
-        if(payload.sample.sequence===1) readings.set(payload.label,payload.sample)
+        if(payload.sample.sequence===sequence) readings.set(payload.label,payload.sample)
       })
       const button=document.getElementById('btn-start-break-now')
       await checkpoint('intent')
@@ -184,32 +201,45 @@
       expect(button.disabled && button.getAttribute('aria-busy')==='true')
       await checkpoint('clicked')
       if(mode==='repeat') {
+        phase = 32
         await wait(260)
         expect(button.disabled)
         button.click()
       }
-      if(mode==='refused') {
-        await until(async()=>{
-          const current=await scene()
-          if(!current.media || current.windows!==current.media.expectedScreens) return false
-          await scene('recover')
-          return current.media.readyScreens===current.media.expectedScreens
-        })
-      }
-      await status(s=>s.windows>0 && s.media?.expectedScreens===s.media?.readyScreens && !button.disabled)
+      phase = 33
+      await status(s=>s.windows===expected && s.media?.expectedScreens===expected &&
+        s.media.readyScreens===expected && !button.disabled)
+      phase = 34
       const {media,windows}=await scene()
-      expect(windows===(mode==='single'?1:2) && media.videoPath===chosen)
+      expect(windows===expected && media.videoPath===chosen && media.leader && !media.paused)
       await checkpoint('ready',windows)
-      await scene('sample',1)
-      await until(()=>readings.size===windows)
+      phase = 35
+      const sample=async()=>{
+        readings.clear()
+        await scene('sample',++sequence)
+        await until(()=>readings.size===expected)
+      }
+      await sample()
+      const initial=new Map(readings)
+      phase = 36
+      await until(async()=>{
+        await wait(50)
+        await sample()
+        return [...readings].every(([label,r])=>r.ready && !r.paused && r.position>initial.get(label)?.position)
+      })
       const data=[...readings.values()]
       await checkpoint('source-sets',data.reduce((n,r)=>n+r.sourceSets,0))
       await checkpoint('play-calls',data.reduce((n,r)=>n+r.plays,0))
-      expect(data.every(r=>r.correct && r.silent && r.sourceSets===1 && r.plays===(mode==='refused'?2:1)))
+      phase = 37
+      expect(data.every(r=>r.correct && r.silent) && data.filter(r=>!r.muted).length<=1)
+      phase = 38
+      expect(data.every(r=>r.sourceSets===1 && r.plays===(mode==='refused'?2:1)))
+      phase = 39
       const fresh=await core.invoke('get_video_library_snapshot')
       expect(fresh.nextVideoPath===snapshot.playableVideos[0])
       await checkpoint('correct-screens',windows)
       stop()
+      phase = 40
       await close()
       await checkpoint('done')
       return
