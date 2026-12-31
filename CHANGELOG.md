@@ -1,6 +1,6 @@
 # Changelog
 
-## 未发布
+## v0.2.7 - 2026-12-31
 
 - Windows 休息窗口在现有工作线程派发创建请求，按会话逐屏确认位置与画面；等待期间不再轮询或重复启动。恢复播放连点合并为一次待处理请求，失败后仍可再试。
 - 很晚才完成定位的窗口不再刚开始加载就被误回收。已就绪的屏不重建，反复点击显示也不会无限延长等待。
@@ -10,7 +10,10 @@
 - 专注与推迟使用单调时钟，离席、外出、跨日免打扰和 Windows 会话事件独立处理。专注期延长不会把提醒提前，普通延长与推迟每轮合计最多三次。
 - 只保存用户改动的设置字段，原子替换配置，读取失败保护原文件。切换设置不再回滚手选视频，全禁用时保留定时休息，推迟后的预告与实际选片一致。
 - 优化多屏绘制、时长探测、长列表、三语键盘操作和小屏倒计时，限定本地视频授权，保留控制中心原生拖动。
-- 更新检查超时、下载反馈去重、安装前验证版本与签名。Windows x64 与两种 Mac 架构先统一校验再发布，未发布此分支的安装包。
+- 更新检查超时、下载反馈去重、安装前验证版本与签名。Windows x64 与两种 Mac 架构统一校验后再发布，附 SHA256SUMS 文件摘要。
+- Keep manual video selections across settings changes. A postponed break replays the same clip without moving the queue twice.
+- Synchronize playback and controls across displays, retry only unavailable windows, and recover stalled video at its last position.
+- Validate Windows and both Mac architectures together before publishing signed updates and checksums. See the [release notes](docs/release-notes-v0.2.7.md).
 
 ## v0.2.6 - 2026-12-25
 
