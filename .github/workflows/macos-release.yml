@@ -192,4 +192,5 @@ jobs:
             else
               gh release edit "$TAG" --draft=false --latest
             fi
+            node scripts/release-assets.mjs verify-published staged
           fi

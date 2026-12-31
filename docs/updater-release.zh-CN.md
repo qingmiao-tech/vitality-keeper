@@ -20,4 +20,6 @@ node scripts/release-assets.mjs prepare staged src-tauri/target/debug/examples/v
 node scripts/release-assets.mjs verify-remote staged
 ```
 
-`prepare` 要求 `staged` 仅含新构建的安装包、更新包及签名，拒绝覆盖已有清单。`verify-remote` 只读同版本草稿，在上传后运行。若上传中断，先查看草稿和 CI 保存的原始产物；下载原有清单和摘要并复核，避免重新生成不同时间戳的清单。缺失或不匹配的文件必须定位原因、经维护者确认后修复，不能自动覆盖既有公开版本。若稳定版已错误发布，先将上一个经验证的版本重新设为 Latest，再以更高版本修复。
+`prepare` 要求 `staged` 仅含新构建的安装包、更新包及签名，拒绝覆盖已有清单。`verify-remote` 只读同版本草稿，在上传后运行。GitHub 可能给草稿分配 `untagged-…` 临时地址；所有附件必须和该草稿使用同一地址段。更新清单始终使用正式标签。公开后执行 `node scripts/release-assets.mjs verify-published staged`，复核正式地址和所有附件摘要，不再接受临时地址。
+
+若上传中断，先查看草稿和 CI 保存的原始产物；下载原有清单和摘要并复核，避免重新生成不同时间戳的清单。缺失或不匹配的文件必须定位原因、经维护者确认后修复，不能自动覆盖既有公开版本。若稳定版已错误发布，先将上一个经验证的版本重新设为 Latest，再以更高版本修复。

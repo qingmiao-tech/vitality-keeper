@@ -20,4 +20,6 @@ node scripts/release-assets.mjs prepare staged src-tauri/target/debug/examples/v
 node scripts/release-assets.mjs verify-remote staged
 ```
 
-`prepare` expects fresh bundles and signatures only and will not overwrite a manifest. `verify-remote` is read-only and runs after upload against a matching draft. On interruption, inspect the draft and original CI artifacts first. Retrieve the original manifest and hashes instead of regenerating a different timestamp. Investigate any mismatch and obtain maintainer approval before repairing published assets. If a bad stable release has already shipped, restore the last verified release as Latest and ship a higher corrective version.
+`prepare` expects fresh bundles and signatures only and will not overwrite a manifest. `verify-remote` is read-only and runs after upload against a matching draft. GitHub may assign a temporary `untagged-...` URL segment to the draft. Every attachment must use that same segment. The updater manifest always uses the actual version tag. After publication, run `node scripts/release-assets.mjs verify-published staged` to check the canonical URLs and all asset digests. Temporary URLs are no longer accepted.
+
+On interruption, inspect the draft and original CI artifacts first. Retrieve the original manifest and hashes instead of regenerating a different timestamp. Investigate any mismatch and obtain maintainer approval before repairing published assets. If a bad stable release has already shipped, restore the last verified release as Latest and ship a higher corrective version.

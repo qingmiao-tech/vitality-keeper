@@ -36,10 +36,11 @@ test('a Windows-only or incomplete macOS release cannot generate latest', t => {
 
 test('a draft requires exact artifact names, upload status, sizes, digests and URLs', t => {
   const dir = useDir(t)
-  const release = {tagName:tag,isDraft:true,assets:[...assets,'latest.json','SHA256SUMS'].map(name => {
+  const root = 'https://github.com/qingmiao-tech/vitality-keeper/releases/'
+  const release = {tagName:tag,isDraft:true,url:root+'tag/'+tag,assets:[...assets,'latest.json','SHA256SUMS'].map(name => {
     fs.writeFileSync(path.join(dir,name),name)
     return {name,state:'uploaded',size:name.length,digest:'sha256:'+createHash('sha256').update(name).digest('hex'),
-      url:'https://github.com/qingmiao-tech/vitality-keeper/releases/download/'+tag+'/'+name}
+      url:root+'download/'+tag+'/'+name}
   })}
   verifyRemote(dir,release)
   for (const change of [{name:'wrong'},{state:'new'},{size:0},{url:'https://example.org/'},{digest:null}]) {
@@ -49,6 +50,25 @@ test('a draft requires exact artifact names, upload status, sizes, digests and U
   }
   assert.throws(() => verifyRemote(dir,{...release,isDraft:false}))
   assert.throws(() => verifyRemote(dir,{...release,assets:release.assets.slice(1)}))
+
+  const slug = 'untagged-0123456789abcdefabcd'
+  const draft = {...release,url:root+'tag/'+slug,assets:release.assets.map(asset=>({
+    ...asset,url:root+'download/'+slug+'/'+asset.name
+  }))}
+  verifyRemote(dir,draft)
+  assert.throws(() => verifyRemote(dir,{...draft,tagName:'v0.0.0'}))
+  assert.throws(() => verifyRemote(dir,{...draft,url:'https://example.org/releases/tag/'+slug}))
+  assert.throws(() => verifyRemote(dir,{...draft,url:root+'tag/untagged-feedface'}))
+  for (const suffix of ['untagged-other','untagged-abc/..','v0.0.1',slug+'?redirect']) {
+    const invalid={...draft,url:root+'tag/'+suffix,assets:draft.assets.map(a=>({...a,url:root+'download/'+suffix+'/'+a.name}))}
+    assert.throws(() => verifyRemote(dir,invalid))
+  }
+  const mixed=structuredClone(draft)
+  mixed.assets[0].url=release.assets[0].url
+  assert.throws(() => verifyRemote(dir,mixed))
+  verifyRemote(dir,{...release,isDraft:false},{draft:false})
+  assert.throws(() => verifyRemote(dir,draft,{draft:false}))
+  assert.throws(() => verifyRemote(dir,{...draft,isDraft:false},{draft:false}))
 })
 
 test('collection keeps both Mac targets separate and refuses to overwrite files', t => {

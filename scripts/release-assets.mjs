@@ -112,8 +112,13 @@ export function prepare(dir, verifier) {
   fs.writeFileSync(path.join(dir,'SHA256SUMS'),sums+'\n',{flag:'wx'})
 }
 
-export function verifyRemote(dir,release) {
-  assert(release.tagName === tag && release.isDraft,'Only a matching draft can be published')
+export function verifyRemote(dir,release,{draft=true}={}) {
+  assert(release.tagName === tag && release.isDraft === draft,'Unexpected release tag or publication state')
+  // GitHub assigns the draft and every attachment one temporary URL segment.
+  // Trust it only on the matching repository's draft, never in latest.json.
+  const segment = release.url?.split('/').at(-1)
+  assert(release.url === source + '/releases/tag/' + segment &&
+    (segment === tag || (draft && /^untagged-[0-9a-f]+$/.test(segment))), 'Unexpected release URL')
   const files = [...assets,'latest.json','SHA256SUMS']
   assert(release.assets.length === files.length,'Unexpected release asset count')
   for (const name of files) {
@@ -121,7 +126,7 @@ export function verifyRemote(dir,release) {
     const local = requireFile(dir,name)
     assert(remote && remote.state === 'uploaded' && remote.size === fs.statSync(local).size, 'Missing or incomplete upload: '+name)
     assert(remote.digest === 'sha256:' + checksum(local),'Remote checksum mismatch: '+name)
-    assert(remote.url === source + '/releases/download/' + tag + '/' + name,'Unexpected download URL: '+name)
+    assert(remote.url === source + '/releases/download/' + segment + '/' + name,'Unexpected download URL: '+name)
   }
 }
 
@@ -131,11 +136,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     case 'version': console.log(checkVersion(args[0] || tag));break
     case 'collect': collect(...args);break
     case 'prepare': prepare(...args);break
-    case 'verify-remote': {
-      const release = JSON.parse(execFileSync('gh',['release','view',tag,'--repo',repo,'--json','tagName,isDraft,assets'],{encoding:'utf8'}))
-      verifyRemote(args[0],release)
+    case 'verify-remote':
+    case 'verify-published': {
+      const release = JSON.parse(execFileSync('gh',['release','view',tag,'--repo',repo,'--json','tagName,isDraft,url,assets'],{encoding:'utf8'}))
+      verifyRemote(args[0],release,{draft:command==='verify-remote'})
       break
     }
-    default: throw Error('Expected version, collect, prepare or verify-remote')
+    default: throw Error('Expected version, collect, prepare, verify-remote or verify-published')
   }
 }
